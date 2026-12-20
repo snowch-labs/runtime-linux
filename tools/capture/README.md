@@ -80,7 +80,6 @@ and path. Preflight compares each copy with its source.
 | --- | --- | --- |
 | `runtime/loader.mjs` and `loader.test.mjs` | copy | shared `platform/experiments/rc5-profile/` |
 | `runtime/session.mjs` and `session.test.mjs` | copy | the same folder |
-| `runtime/compiler-channel.mjs` and `channel.test.mjs` | copy | the same folder |
 | `runtime/ping.mjs` and `ping.test.mjs` | copy | shared `platform/experiments/rc6/` |
 | `runtime/guest.mjs` | copy | shared `templates/browser-linux/site/guest.mjs` |
 | `runtime/runtime.mjs` | port | shared `platform/experiments/rc6/runtime.mjs` |

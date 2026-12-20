@@ -96,7 +96,7 @@ change a pin to match a new download. A different download is a failure.
 ## Runtime modules and snapshot
 
 `runtime/` holds the modules served beside the base files: the loader,
-its session, compiler channel, ping and guest modules, and `runtime.mjs`,
+its session, ping and guest modules, and `runtime.mjs`,
 which restores the snapshot or boots normally. `tools/capture/` adds them
 to the base tree, captures the snapshot in headless Chrome on 127.0.0.1,
 binds it to `https://snowch-labs.github.io/runtime-linux/<version>/` and

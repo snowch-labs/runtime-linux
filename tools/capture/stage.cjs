@@ -29,7 +29,7 @@ const NUMBER = '(?:0|[1-9][0-9]*)';
 const VERSION = new RegExp(`^v${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-rc\\.${NUMBER})?$`);
 // Served beside the base files. Each is a copy listed in tools/capture/copies.txt,
 // except runtime.mjs, which is a port.
-const MODULES = ['loader.mjs', 'runtime.mjs', 'session.mjs', 'compiler-channel.mjs', 'ping.mjs', 'guest.mjs'];
+const MODULES = ['loader.mjs', 'runtime.mjs', 'session.mjs', 'ping.mjs', 'guest.mjs'];
 // The two modules a page imports start with the directions.
 const DIRECTED = new Set(['loader.mjs', 'runtime.mjs']);
 const STATE = 'prepared.gz';
