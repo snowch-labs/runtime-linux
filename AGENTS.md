@@ -107,8 +107,13 @@ by hand. It is not a required check. It publishes nothing.
 
 Capture once, carry by digest. Each passed capture run uploads one
 workflow artifact, `snapshot`, kept 90 days: `prepared.gz` and the
-capture report `capture.json`, with the snapshot's SHA-256, size,
-commit, sealed tree digest and tool versions. Only a run on `main` can
+capture report `capture.json`, with the snapshot's method, SHA-256,
+size, commit, sealed tree digest and tool versions. It also uploads the
+supplement source file, checked against `tools/supplement/source.sha256`,
+as the artifact `supplement-source`, and its summary links the base
+source and this repository at the capture commit. The method is
+`warm-gcc` by default, the owner's choice while GCC is the default
+compiler; `normal` stays selectable. Only a run on `main` can
 ship. The licensing review checks that run's bytes, and a pull request
 pins the run id, SHA-256 and size in `release/manifest.json`. The
 release workflow finds the artifact by that run id, checks it against

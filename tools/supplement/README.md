@@ -41,6 +41,18 @@ These files are this repository's own:
   `dsohandle.o`. TinyCC's archiver writes no dates, so the build is
   repeatable.
 
+## Source file
+
+`source.py` writes the supplement's source file, `supplement-source.tar`,
+from the folder `build.sh` wrote: the four pinned inputs (with the
+repacked TinyCC tar), the licence and copyright texts, and this folder's
+scripts, with a `SHA256SUMS` of every member. It checks each member
+against its pin, and the whole tar against `source.sha256`. The tar is
+the same bytes on every run. A change to a file it carries changes the
+tar, so that change must also set the new pin. The
+[Snapshot capture](../../.github/workflows/capture.yml) workflow uploads
+the tar beside each snapshot.
+
 ## Rebuild
 
 On Linux with Docker and Python 3:

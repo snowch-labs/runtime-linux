@@ -11,9 +11,12 @@
 //               and the files to upload, prepared.gz and this report as
 //               capture.json, go to OUTPUT/snapshot/.
 // Set CHROMIUM to the browser to use. Prints a JSON report.
-// Set CAPTURE_METHOD to warm-gcc to build one throwaway program with GCC
-// before saving (see capture.mjs). The default is normal. The report and its
-// digest name the method.
+// CAPTURE_METHOD is warm-gcc (the default) or normal. warm-gcc builds and
+// runs one throwaway program with GCC before saving (see capture.mjs). The
+// owner chose warm-gcc on 2026-12-20 while GCC is the default compiler. The
+// report and its digest name the method.
+// CAPTURE_BASE_REPORT may name the JSON assemble.py printed. Its base source
+// entry then goes into the digest.
 //
 // The second capture is only compared with the first. It is not kept.
 //
@@ -30,7 +33,30 @@ const stage = require('./stage.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
 // The files the snapshot's source includes from this repository.
-const METHODS = ['normal', 'warm-gcc'];
+const METHODS = ['warm-gcc', 'normal'];
+const DEFAULT_METHOD = 'warm-gcc';
+
+function method(env = process.env) {
+  const value = env.CAPTURE_METHOD || DEFAULT_METHOD;
+  assert.ok(METHODS.includes(value), 'Unexpected CAPTURE_METHOD ' + value);
+  return value;
+}
+
+// Where the snapshot's source can be had before a release exists: the
+// supplement source file uploaded by the same run (pinned in
+// tools/supplement/source.sha256), the base source, and this repository at
+// the capture commit.
+function sources(commit, env = process.env) {
+  const pin = fs.readFileSync(path.join(ROOT, 'tools/supplement/source.sha256'), 'utf8').trimEnd().split('  ');
+  assert.equal(pin[1], 'supplement-source.tar', 'Unexpected source.sha256');
+  const base = env.CAPTURE_BASE_REPORT ? JSON.parse(fs.readFileSync(env.CAPTURE_BASE_REPORT, 'utf8')).source : null;
+  const repository = env.GITHUB_REPOSITORY || 'snowch-labs/runtime-linux';
+  return {
+    supplement: {artifact: 'supplement-source', file: 'supplement-source.tar', sha256: pin[0]},
+    base,
+    repository: commit ? {commit, archive: 'https://github.com/' + repository + '/archive/' + commit + '.tar.gz'} : null,
+  };
+}
 const SOURCE = ['runtime', 'tools/base', 'tools/capture', 'tools/supplement', '.github/workflows/capture.yml'];
 
 // The commit the capture ran from, and the git object of each source folder,
@@ -142,9 +168,8 @@ async function main([base, supplement, output]) {
   const tree = stage.treePath(output, version);
   fs.mkdirSync(path.dirname(tree), {recursive: true});
   fs.cpSync(base, tree, {recursive: true, errorOnExist: true, force: false});
-  const method = process.env.CAPTURE_METHOD || 'normal';
-  assert.ok(METHODS.includes(method), 'Unexpected CAPTURE_METHOD ' + method);
-  const report = {version, method, overlay: stage.overlay(tree, version)};
+  const chosen = method();
+  const report = {version, method: chosen, overlay: stage.overlay(tree, version)};
   const toolchain = stage.toolchain(supplement);
   const pages = new Map([
     ['/capture/', fs.readFileSync(path.join(__dirname, 'capture.html'))],
@@ -154,7 +179,7 @@ async function main([base, supplement, output]) {
   const captures = [];
   try {
     // Two independent captures from the same tree, each in a new browser.
-    for (let i = 0; i < 2; i++) captures.push(await captureOnce(server.port, version, toolchain, method));
+    for (let i = 0; i < 2; i++) captures.push(await captureOnce(server.port, version, toolchain, chosen));
   } finally {
     await server.close();
   }
@@ -172,15 +197,17 @@ async function main([base, supplement, output]) {
   // What identifies this snapshot and how it was made. The workflow uploads
   // this report beside prepared.gz.
   const pin = stage.pins();
+  const built = source();
   report.digest = {
     artifact: stage.ARTIFACT,
-    method,
+    method: chosen,
     [stage.STATE]: {bytes: sealed[0].spec.bytes, sha256: sealed[0].spec.sha256},
     expanded: {bytes: sealed[0].spec.raw, sha256: report.captures[0].raw_sha256},
     tree: stage.describeTree(tree),
     base: {SHA256SUMS: baseSums},
     overlay: {SHA256SUMS: report.overlay.SHA256SUMS},
-    source: source(),
+    source: built,
+    sources: sources(built?.commit),
     run: run(),
     tools: {browser: captures[0].browser, node: process.version, playwright: playwrightVersion()},
     supplement: Object.fromEntries(['session', 'src/tcc', 'src/libtcc1.a'].map((name) => [name, pin.get(name)])),
@@ -197,4 +224,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = {difference};
+module.exports = {DEFAULT_METHOD, difference, method, sources};

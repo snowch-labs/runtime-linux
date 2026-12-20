@@ -6,7 +6,11 @@ name: Snapshot capture
 #
 # Capture once, carry by digest: the run uploads prepared.gz and the capture
 # report capture.json as one workflow artifact named "snapshot", kept 90
-# days. The licensing review checks those bytes. The release workflow finds
+# days, and the supplement source file, checked against its pin, as the
+# artifact "supplement-source", kept as long. The job summary links the base
+# source and this repository at the capture commit, so the source of a
+# capture can be had from the same run before any release exists. The
+# capture method is warm-gcc unless the run is started by hand with normal. The licensing review checks those bytes. The release workflow finds
 # the artifact by the run id pinned in release/manifest.json and accepts it
 # only from a passed run on main, with the reviewed SHA-256 and size
 # (tools/capture/README.md). The second capture is only compared with the
@@ -17,10 +21,10 @@ on:
   workflow_dispatch:
     inputs:
       method:
-        description: normal, or warm-gcc (one throwaway GCC build before saving)
+        description: warm-gcc (one throwaway GCC build before saving), or normal
         type: choice
-        options: [normal, warm-gcc]
-        default: normal
+        options: [warm-gcc, normal]
+        default: warm-gcc
   # A run on main makes the snapshot a release can carry.
   push:
     branches: [main]
@@ -71,13 +75,20 @@ jobs:
           cat "$RUNNER_TEMP/base.json"
       - name: Rebuild the supplement offline and compare it with its pins
         run: bash tools/supplement/build.sh "$RUNNER_TEMP/supplement"
+      - name: Make the supplement source file and check it against its pin
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/supplement/source.py "$RUNNER_TEMP/supplement" "$RUNNER_TEMP/source" \
+            | tee "$RUNNER_TEMP/source.json"
+          (cd "$RUNNER_TEMP/source" && sha256sum --strict -c "$GITHUB_WORKSPACE/tools/supplement/source.sha256")
       - name: Add the runtime modules and capture the snapshot twice
         env:
-          CAPTURE_METHOD: ${{ inputs.method || 'normal' }}
+          CAPTURE_METHOD: ${{ inputs.method || 'warm-gcc' }}
         run: |
           set -euo pipefail
           export CHROMIUM="$(command -v google-chrome)"
           version=$(ls "$RUNNER_TEMP/base/site")
+          export CAPTURE_BASE_REPORT="$RUNNER_TEMP/base.json"
           node tools/capture/capture.cjs "$RUNNER_TEMP/base/site/$version" \
             "$RUNNER_TEMP/supplement/tools" "$RUNNER_TEMP/runtime" > "$RUNNER_TEMP/capture.json"
           cat "$RUNNER_TEMP/capture.json"
@@ -104,8 +115,18 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           compression-level: 0
+      - name: Upload the supplement source file beside it
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: supplement-source
+          path: ${{ runner.temp }}/source/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
       - name: Report
         if: always()
+        env:
+          CAPTURE_METHOD: ${{ inputs.method || 'warm-gcc' }}
         run: |
           set -euo pipefail
           {
@@ -123,6 +144,26 @@ jobs:
                 "$RUNNER_TEMP/runtime/snapshot/capture.json"
               echo '```'
             fi
+            echo '### Source of this capture'
+            echo "- Supplement: the artifact \`supplement-source\` of this run (\`supplement-source.tar\` and \`supplement-README.md\`), checked against \`tools/supplement/source.sha256\`:"
+            echo '```text'
+            cat "$RUNNER_TEMP/source.json" 2>/dev/null || echo 'not made'
+            echo '```'
+            python3 -I -B - "$GITHUB_WORKSPACE/tools/base/assemble.py" "$RUNNER_TEMP/base.json" <<'PY' || true
+          import importlib.util, json, sys
+          spec = importlib.util.spec_from_file_location('assemble', sys.argv[1])
+          sys.path.insert(0, sys.argv[1].rsplit('/', 1)[0])
+          assemble = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(assemble)
+          url, size, sha = assemble.FILES[assemble.SOURCE]
+          base = json.load(open(sys.argv[2]))['source']
+          print(f"- Base: [{assemble.SOURCE}]({url}), {size:,} bytes, SHA-256 `{sha}`. The runtime's "
+                f"`{base['name']}` ({base['bytes']:,} bytes, SHA-256 `{base['sha256']}`) expands to that tar. "
+                f"RC.7 published the same gzip inside its paired source `{assemble.PAIRED}`.")
+          PY
+            commit=$(git rev-parse HEAD)
+            echo "- This repository at the capture commit: [${commit}](https://github.com/${GITHUB_REPOSITORY}/tree/${commit}), [archive](https://github.com/${GITHUB_REPOSITORY}/archive/${commit}.tar.gz)."
+            echo "- Capture method: \`${CAPTURE_METHOD}\`."
             for name in base.json capture.json verify.jsonl carry.json; do
               if [ -f "$RUNNER_TEMP/$name" ]; then
                 echo "### $name"

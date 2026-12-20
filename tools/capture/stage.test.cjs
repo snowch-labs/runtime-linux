@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {gzipSync, gunzipSync} = require('node:zlib');
 const stage = require('./stage.cjs');
-const {difference} = require('./capture.cjs');
+const {DEFAULT_METHOD, difference, method, sources} = require('./capture.cjs');
 const {carry} = require('./carry.cjs');
 
 const {sha} = stage;
@@ -266,6 +266,28 @@ test('carrying fails closed', async (t) => {
   await t.test('another helper', (t) => attempt(t, () => {}, /Descriptor differs/, {helper: sha('other')}));
   await t.test('another sealed tree', (t) => attempt(t, (folder) =>
     edit(folder, (r) => { r.stage.SHA256SUMS = '0'.repeat(64); }), /Sealed tree differs/));
+});
+
+test('the capture method is warm-gcc unless normal is asked for', () => {
+  assert.equal(DEFAULT_METHOD, 'warm-gcc');
+  assert.equal(method({}), 'warm-gcc');
+  assert.equal(method({CAPTURE_METHOD: 'normal'}), 'normal');
+  assert.equal(method({CAPTURE_METHOD: 'warm-gcc'}), 'warm-gcc');
+  assert.throws(() => method({CAPTURE_METHOD: 'hot'}), /Unexpected CAPTURE_METHOD/);
+});
+
+test('the report says where the source of the capture is', (t) => {
+  const pin = fs.readFileSync(path.resolve(__dirname, '../supplement/source.sha256'), 'utf8').split('  ')[0];
+  const file = path.join(temp(t), 'base.json');
+  const base = {name: 'complete-corresponding-source.tar.gz', bytes: 1, sha256: 'b'.repeat(64)};
+  fs.writeFileSync(file, JSON.stringify({version: VERSION, source: base}));
+  const commit = 'c'.repeat(40);
+  assert.deepEqual(sources(commit, {CAPTURE_BASE_REPORT: file, GITHUB_REPOSITORY: 'snowch-labs/runtime-linux'}), {
+    supplement: {artifact: 'supplement-source', file: 'supplement-source.tar', sha256: pin},
+    base,
+    repository: {commit, archive: 'https://github.com/snowch-labs/runtime-linux/archive/' + commit + '.tar.gz'},
+  });
+  assert.deepEqual(sources(null, {}).base, null);
 });
 
 test('the toolchain must match the supplement pins', (t) => {

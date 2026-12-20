@@ -80,14 +80,15 @@ node tools/capture/capture.cjs .work/base/site/v0.2.0-rc.1 .work/supplement/tool
 node tools/capture/verify.cjs .work/runtime
 ```
 
-Two capture methods exist. `normal`, the default, is as above.
-`warm-gcc` (`CAPTURE_METHOD=warm-gcc`, or the `method` input when the
-workflow is run by hand) also builds and runs one throwaway program with
-GCC before saving, so cc1, as, ld and the headers they read are in the
-guest's page cache. The snapshot is then about twice the size and the
-first GCC build after restore fetches almost no disk blocks. The report
-and its digest name the method. The owner chooses the method for the
-reviewed capture.
+Two capture methods exist. `warm-gcc` is the default: the owner chose it
+on 2026-12-20 while GCC is the default compiler. It also builds and runs
+one throwaway program with GCC before saving, so cc1, as, ld and the
+headers they read are in the guest's page cache. The snapshot is about
+twice the size, and the first GCC build after restore fetches almost no
+disk blocks. `normal` (`CAPTURE_METHOD=normal`, or the `method` input when
+the workflow is run by hand) skips that build. It may become the default
+if a course makes TinyCC its default. The report and its digest name the
+method.
 
 `capture.cjs` refuses a session helper, TinyCC, `libtcc1.a` or header
 whose SHA-256 differs from `tools/supplement/outputs.sha256`. The
@@ -120,6 +121,15 @@ workflow artifact, named `snapshot`, kept 90 days, with exactly two files:
   of the session helper, TinyCC and `libtcc1.a`; and the second
   capture's size and SHA-256. The second capture is not kept. The rest
   of the report is the comparison of the two captures.
+
+The same run also uploads the supplement's source file as a second
+artifact, `supplement-source`, kept 90 days: `supplement-source.tar` and
+`supplement-README.md`, made by `tools/supplement/source.py` and checked
+against `tools/supplement/source.sha256`. The job summary links the base
+source (the RC.4 `complete-corresponding-source.tar` on shared's release)
+and this repository at the capture commit. So anyone who downloads a
+capture before a release exists can get its source from the same run.
+`digest.sources` in `capture.json` records the same three.
 
 The job summary shows `digest`. The job log shows the whole report.
 Before it uploads, the run rebuilds the sealed tree from those two files
@@ -209,7 +219,10 @@ The snapshot is a new binary. It needs its own licensing review before
 any release. It holds the guest's memory after boot, including TinyCC in
 `/tmp/tiny`, its helper library `/tmp/tiny/libtcc1.a` and its headers in
 `/tmp/tiny/include`, the session helper in `/tmp/session`, and glibc
-headers that the test compile read. The capture removes its copies from
+headers that the test compile read. A `warm-gcc` capture also holds, in
+the guest's page cache, the GCC, binutils and glibc files that the
+throwaway build read. All of these are guest components already, so the
+snapshot's component list does not change. The capture removes its copies from
 the 9p host folder before it saves the state, so the emulator's file
 system holds none of them. Freed guest pages may still hold old bytes.
 Two captures are not byte for byte the same. The capture report says

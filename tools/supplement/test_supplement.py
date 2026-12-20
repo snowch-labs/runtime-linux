@@ -14,7 +14,8 @@ ROOT = HERE.parents[1]
 PIN = re.compile(r'[0-9a-f]{64}')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 SOURCES = {'snowch-labs/c-foundry', 'snowch-labs/course-and-lab-shared'}
-OWN = {'README.md', 'build.sh', 'copies.txt', 'outputs.sha256', 'test_supplement.py'}
+OWN = {'README.md', 'build.sh', 'copies.txt', 'outputs.sha256', 'source.py', 'source.sha256',
+       'test_supplement.py'}
 ORIGINAL = 'tcc_0.9.27+git20200814.62c30a4a.orig.tar.bz2'
 REPACKED = 'tinycc-native.tar.bz2'
 
@@ -151,6 +152,74 @@ class Repack(unittest.TestCase):
                 result, _ = self.repack(members)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b'ValueError', result.stderr)
+
+
+def load_source():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('supplement_source', HERE/'source.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Source(unittest.TestCase):
+    """source.py writes the same tar every time and refuses anything off its pins."""
+
+    def fixture(self):
+        import hashlib
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        folder, build = root/'supplement', root/'build'
+        folder.mkdir()
+        source = load_source()
+        for name in source.SCRIPTS:
+            (folder/name).write_bytes(b'script ' + name.encode() + b'\n')
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        rows = {}
+        for name in ('musl.tar.gz', 'tcc.dsc', 'tinycc-native.tar.bz2'):
+            data = b'input ' + name.encode()
+            where = build/'tools'/name if name == 'tinycc-native.tar.bz2' else build/'inputs'/name
+            where.parent.mkdir(parents=True, exist_ok=True)
+            where.write_bytes(data)
+            rows[name] = sha(data)
+        (folder/'repacked.sha256').write_text(''.join(f'{pin}  {name}\n' for name, pin in rows.items()))
+        outputs = {}
+        for path in source.TEXTS:
+            data = b'text ' + path.encode()
+            (build/'tools'/path).parent.mkdir(parents=True, exist_ok=True)
+            (build/'tools'/path).write_bytes(data)
+            outputs[path] = sha(data)
+        (folder/'outputs.sha256').write_text(''.join(f'{pin}  {name}\n' for name, pin in outputs.items()))
+        return source, folder, build, root
+
+    def test_same_bytes_and_layout(self):
+        source, folder, build, root = self.fixture()
+        data = source.tar_bytes(source.members(build, folder))
+        self.assertEqual(data, source.tar_bytes(source.members(build, folder)))
+        pin = source.sha(data)
+        report = source.make(build, root/'out', folder, pin=pin)
+        self.assertEqual(report[source.TAR]['sha256'], pin)
+        self.assertEqual((root/'out'/source.README).read_bytes(), (folder/'README.md').read_bytes())
+        with tarfile.open(root/'out'/source.TAR) as archive:
+            names = archive.getnames()
+            self.assertIn('supplement/SHA256SUMS', names)
+            self.assertIn('supplement/inputs/tinycc-native.tar.bz2', names)
+            self.assertIn('supplement/licences/TinyCC-copyright', names)
+            self.assertIn('supplement/scripts/build.sh', names)
+            self.assertTrue(all(item.mtime == 0 and item.uid == 0 for item in archive.getmembers()))
+
+    def test_refuses_another_pin_or_member(self):
+        source, folder, build, root = self.fixture()
+        with self.assertRaisesRegex(ValueError, 'differs from its pin'):
+            source.make(build, root/'out', folder, pin='0' * 64)
+        (build/'inputs'/'tcc.dsc').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'input tcc.dsc differs'):
+            source.members(build, folder)
+
+    def test_the_repository_pins_the_tar(self):
+        rows = pins('source.sha256')
+        self.assertEqual(list(rows), ['supplement-source.tar'])
 
 
 if __name__ == '__main__':
