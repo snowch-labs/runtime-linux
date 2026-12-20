@@ -2,8 +2,9 @@
 
 RC.7 and RC.8 added two tools to the RC.4 guest: a TinyCC compiler and a
 small session helper. Both link musl statically. This folder rebuilds
-them from pinned inputs. It does not put them in a guest. The capture
-that does that is later work.
+them from pinned inputs. It does not put them in a guest.
+[tools/capture](../capture/README.md) does that when it captures the
+snapshot.
 
 ## Where the files come from
 

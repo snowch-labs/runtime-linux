@@ -67,14 +67,19 @@ python3 -B tools/checks/source_check.py
 python3 -B -m unittest discover -s tools/checks
 python3 -B -m unittest discover -s tools/base
 python3 -B -m unittest discover -s tools/supplement
+node --test 'runtime/*.test.mjs' 'tools/capture/*.test.*'
+for file in tools/capture/*.cjs; do node --check "$file"; done
 python3 -B tools/checks/release_state.py
 ```
+
+The Node checks need Node 24.
 
 `tools/checks/source_check.py` and its test are copies of shared's
 `platform/distribution` files at the commit in `checks.yml`. CI compares
 them. Change them on shared first, then move the pin. The same holds for
-the files listed in `tools/supplement/copies.txt`, which CI compares with
-their sources at the commits listed there.
+the files listed in `tools/supplement/copies.txt` and
+`tools/capture/copies.txt`, which CI compares with their sources at the
+commits listed there.
 
 ## Base assembly
 
@@ -87,3 +92,17 @@ about 2 GB, so the unit tests use small fixtures instead. The
 real downloads on a pull request that changes these tools, or by hand. It
 is not a required check, and it uploads and publishes nothing. Never
 change a pin to match a new download. A different download is a failure.
+
+## Runtime modules and snapshot
+
+`runtime/` holds the modules served beside the base files: the loader,
+its session, compiler channel, ping and guest modules, and `runtime.mjs`,
+which restores the snapshot or boots normally. `tools/capture/` adds them
+to the base tree, captures the snapshot in headless Chrome on 127.0.0.1,
+binds it to `https://snowch-labs.github.io/runtime-linux/<version>/` and
+checks it. See its [README](tools/capture/README.md). The
+[Snapshot capture](.github/workflows/capture.yml) workflow runs the real
+thing on a pull request that changes these files, or by hand. It is not a
+required check, and it uploads and publishes nothing. A snapshot is a new
+binary. Never commit one, and never release one without its own
+licensing review.

@@ -1,0 +1,20 @@
+# Files copied byte for byte from public repositories for the runtime
+# modules and the capture. CI reads each source anonymously at the commit
+# given and compares. Columns: repository, commit, path there, path here.
+# The shared files are unchanged since its RC.7 revision 8a191f0. The RC.6
+# site served the same bytes of loader.mjs, session.mjs, ping.mjs and
+# guest.mjs, and the RC.7 source supplement holds the same loader.mjs,
+# session.mjs and ping.mjs. Neither served compiler-channel.mjs. The served
+# loader.mjs is this copy with the directions comment put in front by
+# stage.cjs.
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc5-profile/loader.mjs runtime/loader.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc5-profile/loader.test.mjs runtime/loader.test.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc5-profile/session.mjs runtime/session.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc5-profile/session.test.mjs runtime/session.test.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc5-profile/compiler-channel.mjs runtime/compiler-channel.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc5-profile/channel.test.mjs runtime/channel.test.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc6/ping.mjs runtime/ping.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc6/ping.test.mjs runtime/ping.test.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 templates/browser-linux/site/guest.mjs runtime/guest.mjs
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 templates/minimal-lab/tests/package.json tools/capture/package.json
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 templates/minimal-lab/tests/package-lock.json tools/capture/package-lock.json

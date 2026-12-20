@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MIT
+// Check a sealed runtime tree in headless Chrome. Every request is answered on
+// 127.0.0.1. Nothing is sent to another host.
+//
+// Usage: node verify.cjs OUTPUT
+//   OUTPUT  the folder capture.cjs wrote, with runtime-linux/<version>/
+// Set CHROMIUM to the browser to use. Prints one JSON line per case.
+//
+// The hosted cases load the tree from https://snowch-labs.github.io/, but
+// Chrome resolves that name to a local HTTPS server with a throwaway
+// certificate. That server answers as spike test 1 saw Pages answer: gzip for
+// browsers, except gzip files, with the compressed Content-Length, and no
+// COOP or COEP headers. So the page is not cross-origin isolated, and the
+// runtime runs in cooperative mode on one core.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
+const {chromium} = require('playwright');
+const {serve} = require('./serve.cjs');
+const stage = require('./stage.cjs');
+
+const HOST = 'snowch-labs.github.io';
+const BLANK = Buffer.from('<!doctype html><meta charset="utf-8"><title>runtime-linux check</title>');
+
+// A throwaway certificate for the local HTTPS server. It is never kept.
+function certificate() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-linux-tls-'));
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+      '-nodes', '-days', '1', '-subj', '/CN=' + HOST, '-addext', 'subjectAltName=DNS:' + HOST,
+      '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], {stdio: 'ignore'});
+    return {key: fs.readFileSync(path.join(dir, 'key.pem')), cert: fs.readFileSync(path.join(dir, 'cert.pem'))};
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+// Runs in the page. Start the runtime, then compile and run C with TinyCC
+// (only a restored guest has it) and with GCC.
+async function exercise(folder) {
+  const runtime = await import(folder + 'runtime.mjs');
+  const owner = new AbortController();
+  let failure = null;
+  const started = performance.now();
+  const {vm, guest, restored} = await runtime.launch(owner.signal, (e) => { failure = String(e); });
+  const result = {restored, ready_ms: Math.round(performance.now() - started),
+    isolated: crossOriginIsolated, secure: isSecureContext};
+  try {
+    result.nproc = (await guest.run('nproc')).out.trim();
+    if (restored) {
+      // What the snapshot carries beyond the base guest.
+      const carried = await guest.run('cd / && sha256sum tmp/session tmp/tiny/tcc tmp/tiny/include/stdio.h && ls -A /mnt/host');
+      result.carried = carried.out;
+      const tiny = await guest.run(runtime.tinycc.command + ' -o /tmp/tiny-hello -' +
+        runtime.tinycc.libraries + ' && /tmp/tiny-hello',
+      '#include <stdio.h>\nint main(void){puts("hello from TinyCC");return 0;}\n');
+      result.tinycc = {status: tiny.status, out: tiny.out, err: tiny.err.slice(0, 400)};
+    }
+    await vm.prepareCompiler();
+    const gcc = await guest.run('gcc -std=c17 -Wall -Wextra -x c -o /tmp/gcc-hello - && /tmp/gcc-hello',
+      '#include <stdio.h>\nint main(void){int s=0;for(int i=1;i<=10;i++)s+=i;printf("GCC sum %d\\n",s);return 0;}\n');
+    result.gcc = {status: gcc.status, out: gcc.out, err: gcc.err.slice(0, 400)};
+  } finally {
+    await guest.close();
+  }
+  result.failure = failure;
+  return result;
+}
+
+async function check(browser, {name, origin, folder, server, expect}) {
+  const context = await browser.newContext({serviceWorkers: 'block', ignoreHTTPSErrors: origin.startsWith('https:')});
+  const page = await context.newPage();
+  page.setDefaultTimeout(300000);
+  const errors = [], requests = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('request', (r) => requests.push(r.url()));
+  const from = server.log.length;
+  try {
+    await page.goto(origin + '/check/');
+    const result = await page.evaluate(exercise, origin + folder);
+    const served = server.log.slice(from).map((row) => row.path);
+    const report = {case: name, origin, folder, ...result,
+      state_requested: served.includes(folder + stage.STATE)};
+    // Every request stays on this origin, or is a blob the loader made.
+    for (const url of requests) assert.ok(url.startsWith(origin + '/') || url.startsWith('blob:' + origin + '/'), url);
+    assert.deepEqual(errors, []);
+    assert.equal(result.failure, null);
+    assert.equal(result.secure, true);
+    assert.equal(result.isolated, false);
+    assert.equal(result.nproc, '1');
+    assert.equal(result.restored, expect.restored, name + ': restored');
+    assert.equal(report.state_requested, expect.stateRequested, name + ': snapshot requested');
+    if (expect.restored) {
+      assert.deepEqual([result.tinycc.status, result.tinycc.out], [0, 'hello from TinyCC\n']);
+      const pin = stage.pins();
+      assert.ok(result.carried.startsWith(pin.get('session') + '  tmp/session\n' +
+        pin.get('src/tcc') + '  tmp/tiny/tcc\n'), 'Snapshot carries other tools');
+    } else assert.equal(result.tinycc, undefined);
+    assert.deepEqual([result.gcc.status, result.gcc.out], [0, 'GCC sum 55\n']);
+    console.log(JSON.stringify({...report, passed: true}));
+  } finally {
+    await context.close();
+  }
+}
+
+async function main([output]) {
+  assert.ok(output, 'Usage: verify.cjs OUTPUT');
+  const [version, ...more] = fs.readdirSync(path.join(output, 'runtime-linux'));
+  assert.equal(more.length, 0, 'Expected one version');
+  const tree = path.join(output, 'runtime-linux', version);
+  const before = stage.verifyTree(tree);
+  assert.ok(before.has(stage.STATE), 'Tree has no snapshot');
+  const canonical = '/runtime-linux/' + version + '/';
+  const moved = '/runtime-linux/moved/';
+  const pages = new Map([['/check/', BLANK]]);
+  const prefixes = [canonical, moved];
+  const local = await serve({tree, prefixes, pages});
+  const hosted = await serve({tree, prefixes, pages, options: {pages: true, tls: certificate()}});
+  const damaged = await serve({tree, prefixes, pages,
+    options: {pages: true, tls: certificate(), damage: new Set([stage.STATE])}});
+  const servers = [local, hosted, damaged];
+  try {
+    const loopback = 'http://127.0.0.1:' + local.port;
+    const https = 'https://' + HOST;
+    const cases = [
+      {name: 'loopback, hosted path', origin: loopback, folder: canonical, server: local,
+        expect: {restored: true, stateRequested: true}},
+      {name: 'simulated Pages, hosted path', origin: https, folder: canonical, server: hosted,
+        expect: {restored: true, stateRequested: true}},
+      {name: 'simulated Pages, other path', origin: https, folder: moved, server: hosted,
+        expect: {restored: false, stateRequested: false}},
+      {name: 'simulated Pages, hosted path, damaged snapshot', origin: https, folder: canonical,
+        server: damaged, expect: {restored: false, stateRequested: true}},
+      // The loader lets any loopback folder restore, for local and offline use.
+      {name: 'loopback, other path', origin: loopback, folder: moved, server: local,
+        expect: {restored: true, stateRequested: true}},
+    ];
+    for (const item of cases) {
+      const target = item.server === local ? null : item.server.port;
+      const rules = (target ? 'MAP ' + HOST + ':443 127.0.0.1:' + target + ',' : '') +
+        'MAP * ~NOTFOUND,EXCLUDE 127.0.0.1';
+      const browser = await chromium.launch({
+        executablePath: process.env.CHROMIUM || undefined,
+        headless: true,
+        args: ['--no-proxy-server', '--host-resolver-rules=' + rules],
+      });
+      try {
+        await check(browser, item);
+      } finally {
+        await browser.close();
+      }
+    }
+  } finally {
+    for (const server of servers) await server.close();
+  }
+  // The checks changed no byte of the tree.
+  assert.deepEqual(stage.verifyTree(tree), before);
+  console.log(JSON.stringify({version, snapshot: before.get(stage.STATE),
+    bytes: fs.statSync(path.join(tree, stage.STATE)).size, unchanged: true}));
+}
+
+main(process.argv.slice(2)).catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

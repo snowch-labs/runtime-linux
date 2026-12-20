@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+// runtime.mjs with stub neighbours. The real loader has its own tests.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp, copyFile, writeFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const STUBS = {
+  'loader.mjs': `
+    export const calls = [];
+    export let prepared = null;
+    export function setPrepared(fn) { prepared = fn; }
+    export async function tryPrepared(root, fail, signal, spec, initialize) {
+      calls.push(['tryPrepared', root, spec]);
+      return prepared ? prepared(initialize) : null;
+    }
+    export async function bootProfile(name, root, fail, options) {
+      calls.push(['bootProfile', name, root, Object.keys(options)]);
+      return {destroy: async () => calls.push(['destroy'])};
+    }`,
+  'session.mjs': `
+    import {calls} from './loader.mjs';
+    export async function initializeSession(vm, signal, helper, options) {
+      calls.push(['initializeSession', helper, options]);
+    }`,
+  'guest.mjs': `
+    import {calls} from './loader.mjs';
+    export function connect(vm) {
+      calls.push(['connect']);
+      return {ready: vm.ready ?? Promise.resolve(), run: async () => ({status: 0, out: 'ready'})};
+    }`,
+  'ping.mjs': `
+    import {calls} from './loader.mjs';
+    export async function ping() { calls.push(['ping']); }`,
+};
+
+async function fixture(t, hosted) {
+  const dir = await mkdtemp(join(tmpdir(), 'runtime-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  await copyFile(new URL('./runtime.mjs', import.meta.url), join(dir, 'runtime.mjs'));
+  for (const [name, text] of Object.entries(STUBS)) await writeFile(join(dir, name), text);
+  await writeFile(join(dir, 'profile-data.mjs'), 'export const inventory={},packs={boot:[],gcc:[]};' +
+    (hosted === undefined ? '' : '\nexport const hosted=' + JSON.stringify(hosted) + ';\n'));
+  globalThis.performance.mark ??= () => {};
+  const loader = await import(pathToFileURL(join(dir, 'loader.mjs')));
+  const runtime = await import(pathToFileURL(join(dir, 'runtime.mjs')));
+  return {dir: pathToFileURL(dir + '/').href, loader, runtime};
+}
+
+const spec = {machine: 'm', bytes: 1, raw: 1, sha256: '0'.repeat(64), encoding: 'gzip',
+  staged: true, parallel: true, ping: true};
+const binding = dir => JSON.stringify([dir, spec]);
+
+test('without a snapshot the runtime boots normally and never asks for one', async t => {
+  const {dir, loader, runtime} = await fixture(t);
+  assert.equal(runtime.root, dir);
+  assert.equal(runtime.snapshot(), null);
+  const started = await runtime.launch(new AbortController().signal, assert.fail);
+  assert.equal(started.restored, false);
+  assert.deepEqual(loader.calls, [['bootProfile', 'c-dev', dir, ['signal']], ['connect']]);
+});
+
+test('the sealed descriptor goes to the loader unchanged, and a refusal boots normally', async t => {
+  const {dir, loader, runtime} = await fixture(t, binding('https://snowch-labs.github.io/x/'));
+  assert.deepEqual(runtime.snapshot(), spec);
+  const started = await runtime.launch(new AbortController().signal, assert.fail);
+  assert.equal(started.restored, false);
+  assert.deepEqual(loader.calls[0], ['tryPrepared', dir, spec]);
+  assert.equal(loader.calls[1][0], 'bootProfile');
+});
+
+test('prepared: false skips the snapshot', async t => {
+  const {loader, runtime} = await fixture(t, binding('https://snowch-labs.github.io/x/'));
+  const started = await runtime.launch(new AbortController().signal, assert.fail, {prepared: false});
+  assert.equal(started.restored, false);
+  assert.ok(!loader.calls.some(call => call[0] === 'tryPrepared'));
+});
+
+test('a restore reseeds the staged guest and checks the agent before admission', async t => {
+  const {loader, runtime} = await fixture(t, binding('https://snowch-labs.github.io/x/'));
+  const sent = [];
+  const machine = {serial0_send: text => sent.push(text)};
+  loader.setPrepared(async initialize => {
+    await initialize(machine, new AbortController().signal);
+    return machine;
+  });
+  const started = await runtime.launch(new AbortController().signal, assert.fail);
+  assert.equal(started.restored, true);
+  assert.equal(started.vm, machine);
+  assert.deepEqual(loader.calls.slice(1).map(call => call[0]),
+    ['initializeSession', 'connect', 'ping']);
+  assert.deepEqual(loader.calls[1].slice(1), [null, {staged: true}]);
+  assert.deepEqual(sent, ['echo AGENT-READY > /dev/ttyS1\n']);
+});
+
+test('a binding without a staged helper or in the wrong form is refused', async t => {
+  for (const hosted of [JSON.stringify(['https://a/', {...spec, staged: false}]),
+    JSON.stringify(['https://a/']), JSON.stringify({}), JSON.stringify([1, spec])]) {
+    const {loader, runtime} = await fixture(t, hosted);
+    assert.throws(() => runtime.snapshot(), /Invalid snapshot binding/);
+    await assert.rejects(runtime.launch(new AbortController().signal, assert.fail), /Invalid snapshot/);
+    assert.deepEqual(loader.calls, []);
+  }
+});
+
+test('the TinyCC command uses the guest startup files and no TinyCC runtime archive', async t => {
+  const {runtime} = await fixture(t);
+  assert.match(runtime.tinycc.command, /^\/tmp\/tiny\/tcc -B\/tmp\/tiny .*-nostdlib -nostdinc /);
+  assert.match(runtime.tinycc.command, /crt1\.o .*crti\.o$/);
+  assert.equal(runtime.tinycc.libraries, ' -lc /usr/lib/x86_64-linux-gnu/crtn.o');
+  assert.ok(Object.isFrozen(runtime.tinycc));
+});
