@@ -1,0 +1,87 @@
+name: Hosting check
+# Weekly, and hourly while its issue is open: every source file of every
+# published version, and every Pages row of every hosted version, downloaded
+# anonymously and compared by decoded bytes. A failure opens or updates one
+# issue. A definite failure of a hosted version, or transient failures for 24
+# hours, start a removal-only Pages deploy. Source files are never removed.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: hosting-check
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: github.repository_id == '1504450567' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check weekly, or hourly while the issue is open
+        id: gate
+        run: python3 -B tools/release/watch.py gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  check:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check every source file and every hosted Pages row
+        run: python3 -B tools/release/hosting.py sources "$RUNNER_TEMP/verdict"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verdict
+          path: ${{ runner.temp }}/verdict
+          retention-days: 30
+          if-no-files-found: ignore
+
+  report:
+    needs: [gate, check]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Beyond the contract's table for a check: issues to report, actions to
+    # start the removal-only deploy. This job runs no code from the check.
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: verdict
+          path: ${{ runner.temp }}/verdict
+      # No verdict, for example when the check job failed, counts as a transient
+      # failure of every hosted version.
+      - name: Open, update or close the issue, and take down a failing version
+        run: python3 -B tools/release/watch.py report "$RUNNER_TEMP/verdict/verdict.json"
+        env:
+          GH_TOKEN: ${{ github.token }}

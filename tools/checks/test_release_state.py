@@ -7,12 +7,14 @@ import unittest
 import release_state as state
 
 
-def write(root, manifest=b'null\n', hosted=b'{"hosted": []}\n', suspended=b'{"suspended": []}\n'):
+def write(root, manifest=b'null\n', hosted=b'{"hosted": []}\n', suspended=b'{"suspended": []}\n',
+          rights=b'{"withdrawn": {}}\n'):
     release = root/'release'
     release.mkdir()
     (release/'manifest.json').write_bytes(manifest)
     (release/'hosted.json').write_bytes(hosted)
     (release/'suspended.json').write_bytes(suspended)
+    (release/'rights.json').write_bytes(rights)
     return release
 
 
@@ -124,6 +126,40 @@ class HostedAndSuspended(unittest.TestCase):
             write(Path(tmp), suspended=b'{"suspended": [1]}')
             with self.assertRaisesRegex(ValueError, 'Unexpected version'):
                 state.check(Path(tmp))
+
+
+class Snapshot(unittest.TestCase):
+    PIN = {'run': 123, 'sha256': 'a' * 64, 'size': 12498161}
+
+    def load(self, expect):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp)
+            (release/'notes').mkdir()
+            (release/'notes'/'r.md').write_text('notes')
+            raw = json.dumps({'version': 'v0.2.0-rc.1', 'title': 'T', 'notes': 'notes/r.md', 'expect': expect})
+            return state.manifest(raw.encode(), release)
+
+    def test_snapshot_pin(self):
+        self.assertEqual(self.load({'snapshot': self.PIN})['expect']['snapshot'], self.PIN)
+
+    def test_snapshot_pin_shape(self):
+        for bad in ({**self.PIN, 'run': 0}, {**self.PIN, 'run': '1'}, {**self.PIN, 'sha256': 'A' * 64},
+                    {**self.PIN, 'size': True}, {'run': 1, 'sha256': 'a' * 64}, {**self.PIN, 'extra': 1}, []):
+            with self.assertRaisesRegex(ValueError, 'snapshot'):
+                self.load({'snapshot': bad})
+
+
+class Rights(unittest.TestCase):
+    def test_rights(self):
+        self.assertEqual(state.rights(b'{"withdrawn": {}}', [], []), {})
+        self.assertEqual(state.rights(b'{"withdrawn": {"v0.2.0-rc.1": "Withdrawn."}}', ['v0.2.0-rc.1'],
+                                      ['v0.2.0-rc.1']), {'v0.2.0-rc.1': 'Withdrawn.'})
+        with self.assertRaisesRegex(ValueError, 'still hosted'):
+            state.rights(b'{"withdrawn": {"v0.2.0-rc.1": "Withdrawn."}}', ['v0.2.0-rc.1'], [])
+        for raw in (b'{}', b'{"withdrawn": []}', b'{"withdrawn": {"v0.2.0-rc.1": ""}}',
+                    b'{"withdrawn": {"v0.2.0-rc.1": "a\\nb"}}', b'{"withdrawn": {"0.2.0": "x"}}'):
+            with self.assertRaises(ValueError):
+                state.rights(raw, [], [])
 
 
 if __name__ == '__main__':

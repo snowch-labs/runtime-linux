@@ -1,0 +1,387 @@
+# SPDX-License-Identifier: MIT
+"""Build, check and watch the runtime's Pages site (contract sections 3, 4 and 6).
+
+A Pages deploy replaces the whole site. So each deploy holds every version
+that release/hosted.json lists and that is not suspended, read from its own
+published release and checked against its attested inventory, plus the
+root index.html and status.json. A version's files come from its offline
+archive on the release, which holds every Pages row.
+
+Commands:
+  plan OUT [SUSPEND]  what to serve, written to OUT and to the job outputs;
+                      SUSPEND names hosted versions, space separated, for a removal-only deploy
+  build PLAN OUT  write the site into OUT/<folder>, after checking every source file
+                  of every served version anonymously (not for a removal-only deploy)
+  check PLAN      after a deploy: retry for up to 15 minutes until Pages serves
+                  every row with its bytes, and removed versions are gone
+  sources OUT     the weekly check: every source file of every published version,
+                  and every Pages row of every hosted version; writes a verdict
+"""
+import concurrent.futures
+import gzip
+import hashlib
+import html
+import http.client
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+import archive
+import common
+from common import require
+import inventory as inv
+import pipeline
+
+SITE = pipeline.SITE
+STATUS = 'status.json'
+WINDOW = 15 * 60
+ROUND_WAIT = 20
+WORKERS = 6
+# Files of a removed version that must stop being served.
+PROBES = ('index.html', 'loader.mjs', 'prepared.gz')
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Loaders refuse redirects (contract section 3), so a check does too."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+def get(url, timeout=60):
+    """GET as a browser would: gzip accepted, bytes decoded, no redirect. Return (status, bytes or None)."""
+    request = urllib.request.Request(url, headers={'Accept-Encoding': 'gzip', 'User-Agent': 'runtime-linux-check'})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(), NoRedirect)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read()
+            if response.headers.get('Content-Encoding') == 'gzip':
+                body = gzip.decompress(body)
+            return response.status, body
+    except urllib.error.HTTPError as error:
+        return error.code, None
+    except (OSError, http.client.HTTPException, EOFError):
+        return None, None
+
+
+def published(read):
+    """Every published release of this runtime: version -> release row."""
+    found, page = {}, 1
+    prefix = SITE['runtime'] + '-'
+    while True:
+        batch = read(f'releases?per_page=100&page={page}')
+        for r in batch:
+            if not r['draft'] and r['tag_name'].startswith(prefix):
+                v = r['tag_name'][len(prefix):]
+                if common.VERSION.fullmatch(v):
+                    found[v] = r
+        if len(batch) < 100:
+            return found
+        page += 1
+
+
+def live_status():
+    """status.json as Pages serves it now. None when there is none yet."""
+    status, body = get(SITE['origin'] + SITE['folder'] + STATUS)
+    if status == 404:
+        return None
+    require(status == 200 and body is not None, f'Could not read the live status.json (status {status})')
+    return json.loads(body)
+
+
+def order(v):
+    """Semantic Versioning precedence for vX.Y.Z and vX.Y.Z-rc.N."""
+    core, _, rc = v[1:].partition('-rc.')
+    return [int(x) for x in core.split('.')] + ([0, int(rc)] if rc else [1, 0])
+
+
+def decide(hosted, suspended, withdrawn, versions, live=None, suspend=()):
+    """Return (served, status). versions: published version -> inventory SHA-256.
+
+    A version is suspended when release/suspended.json lists it, when this is a
+    removal-only deploy for it, or when the live site shows an emergency
+    suspension the repository has not recorded yet. Only a reviewed pull
+    request brings a suspended version back.
+    """
+    live_versions = (live or {}).get('versions', {})
+    unrecorded = {v for v, s in live_versions.items() if s.get('state') == 'suspended' and not s.get('recorded')}
+    held = set(suspended) | set(suspend) | (unrecorded - set(suspended))
+    missing = [v for v in hosted if v not in versions and v not in held]
+    require(not missing, 'Not published yet: ' + ', '.join(missing))
+    status = {}
+    for v in sorted(set(versions) | set(hosted) | held, key=order):
+        if v in held:
+            row = {'state': 'suspended', 'recorded': v in suspended}
+        elif v in hosted:
+            row = {'state': 'hosted', 'inventory_sha256': versions[v]}
+        else:
+            row = {'state': 'retired'}
+        if v in withdrawn:
+            row.update(withdrawn=True, notice=withdrawn[v])
+        status[v] = row
+    served = [v for v in hosted if status[v]['state'] == 'hosted']
+    return served, {'runtime': SITE['runtime'], 'versions': status}
+
+
+def index_page(status):
+    rows = ''.join(
+        f'<li><a href="{html.escape(v)}/index.html">{html.escape(v)}</a>: notices, licences and source</li>'
+        for v, s in status['versions'].items() if s['state'] == 'hosted')
+    other = ''.join(f'<li>{html.escape(v)}: {html.escape(s["state"])}'
+                    f'{". " + html.escape(s["notice"]) if s.get("notice") else ""}</li>'
+                    for v, s in status['versions'].items() if s['state'] != 'hosted')
+    repo = SITE['repository']
+    return (f'<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{html.escape(SITE["runtime"])}</title></head>\n<body>\n<main>\n'
+            f'<h1>{html.escape(SITE["runtime"])}</h1>\n'
+            f'<p><strong>Use trusted code only.</strong> <strong>Keep secrets out of the guest.</strong></p>\n'
+            f'<h2>Hosted versions</h2>\n<ul>{rows or "<li>None</li>"}</ul>\n'
+            + (f'<h2>Other versions</h2>\n<ul>{other}</ul>\n<p>Their source stays on their release pages.</p>\n'
+               if other else '')
+            + f'<p><a href="https://github.com/{html.escape(repo)}/releases">Releases with every source file</a>. '
+            f'<a href="{html.escape(SITE["report"])}">Report a problem</a>.</p>\n</main>\n</body>\n</html>\n')
+
+
+def read_state(root=pipeline.ROOT):
+    release = root/'release'
+    _, hosted, suspended = pipeline.release_state.check(root)
+    withdrawn = pipeline.release_state.rights((release/'rights.json').read_bytes(), hosted, suspended)
+    return hosted, suspended, withdrawn
+
+
+def plan(read, suspend=(), live=None, root=pipeline.ROOT):
+    """What the next deploy serves. Read only. live is the parsed live status.json, or None."""
+    hosted, suspended, withdrawn = read_state(root)
+    for v in suspend:
+        common.version(v, SITE['runtime'])
+        require(v in hosted, f'{v} is not hosted, so there is nothing to suspend')
+    rows = published(read)
+    versions = {}
+    for v, r in rows.items():
+        digests = [a['digest'] for a in r['assets'] if a['name'] == 'inventory.json']
+        require(len(digests) == 1 and digests[0].startswith('sha256:'), f'{v} has no inventory.json')
+        versions[v] = digests[0].removeprefix('sha256:')
+    served, status = decide(hosted, suspended, withdrawn, versions, live, suspend)
+    before = {v for v, s in ((live or {}).get('versions') or {}).items() if s.get('state') == 'hosted'}
+    same = {v for v in served if (live or {}).get('versions', {}).get(v) == status['versions'][v]}
+    removal_only = bool(suspend) or (set(served) <= before and set(served) == same)
+    return dict(served=served, removed=sorted(before - set(served)), status=status, removal_only=removal_only,
+                changed=status != live)
+
+
+def assets_of(read, v):
+    r = [x for x in pipeline.releases(read, common.tag(SITE, v)) if not x['draft']]
+    require(len(r) == 1, f'Expected one published release for {v}')
+    return r[0], {a['name']: [a['size'], a['digest'].removeprefix('sha256:')] for a in r[0]['assets']}
+
+
+def fetched_inventory(read, v, tmp):
+    """inventory.json and SHA256SUMS of a version, downloaded anonymously, attested and checked."""
+    row, c = assets_of(read, v)
+    pipeline.verdict(pipeline.anonymous(v, c, tmp, only={'inventory.json', 'SHA256SUMS'}))
+    commit = read('git/ref/tags/' + common.tag(SITE, v))['object']['sha']
+    pipeline.attested(Path(tmp)/'inventory.json', commit)
+    data = common.read_json(Path(tmp)/'inventory.json')
+    inv.check(data, (Path(tmp)/'SHA256SUMS').read_text(), s=SITE)
+    require(data['commit'] == commit, f'The inventory of {v} names another commit')
+    return data, c
+
+
+def extract_pages(tar, data, dest):
+    """Write every Pages row of the inventory from the offline archive into dest, checked."""
+    prefix = common.pages_prefix(SITE, data['version'])
+    top = common.tag(SITE, data['version']) + '/'
+    rows = {r['path']: r for r in data['files'] if 'path' in r}
+    written = set()
+    with tarfile.open(tar, 'r:') as t:
+        for item in t:
+            rel = item.name[len(top):] if item.name.startswith(top) else None
+            if rel not in rows:
+                continue
+            require(item.isfile() and rel not in written, 'Unexpected member ' + item.name)
+            target = Path(dest)/rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            h = hashlib.sha256()
+            with t.extractfile(item) as src, open(target, 'xb') as out:
+                while chunk := src.read(1 << 20):
+                    h.update(chunk)
+                    out.write(chunk)
+            require((item.size, h.hexdigest()) == (rows[rel]['size'], rows[rel]['sha256']), 'Archive row differs: ' + rel)
+            written.add(rel)
+    require(written == set(rows), f'The archive of {data["version"]} lacks Pages rows')
+    return prefix, sum(r['size'] for r in rows.values())
+
+
+def build(read, out, p, local=None):
+    """Write the site. local maps a version to a build output folder of this run (tests and dry runs)."""
+    out = Path(out)
+    require(not out.exists(), 'Output exists: ' + str(out))
+    out.mkdir(parents=True)
+    total = 0
+    for v in p['served']:
+        with tempfile.TemporaryDirectory(dir=os.environ.get('RUNNER_TEMP') or None) as tmp:
+            if local and v in local:
+                release = Path(local[v])/'release'
+                data = common.read_json(release/'inventory.json')
+                tar = release/archive.name(SITE, v)
+                archive.check(tar, Path(local[v])/'sources', release, SITE)
+            else:
+                data, c = fetched_inventory(read, v, tmp)
+                require(common.sha256_file(Path(tmp)/'inventory.json') == p['status']['versions'][v]['inventory_sha256'],
+                        f'The inventory of {v} changed since the plan')
+                name = archive.name(SITE, v)
+                require(name in c, f'The offline archive of {v} is withdrawn, so it cannot be served')
+                pipeline.verdict(pipeline.anonymous(v, c, tmp, only={name}))
+                tar = Path(tmp)/name
+                if not p['removal_only']:
+                    # Section 4, "Going live", step 3: every source file of every hosted version first.
+                    sources = {r['url'].rsplit('/', 1)[1] for r in data['files'] if 'url' in r}
+                    pipeline.verdict(pipeline.anonymous(v, c, only=sources))
+            _, size = extract_pages(tar, data, out)
+            total += size
+    require(total < common.SITE_LIMIT, 'The site exceeds the Pages limit')
+    (out/SITE['folder']).mkdir(parents=True, exist_ok=True)
+    (out/SITE['folder']/STATUS).write_bytes(common.dumps(p['status']))
+    (out/SITE['folder']/'index.html').write_text(index_page(p['status']))
+    return total
+
+
+def expectations(p, inventories):
+    """url -> (size, SHA-256) to be served, or None to be gone."""
+    base = SITE['origin']
+    want = {}
+    for v in p['served']:
+        for r in inventories[v]['files']:
+            if 'path' in r:
+                want[base + r['path']] = (r['size'], r['sha256'])
+    status = common.dumps(p['status'])
+    want[base + SITE['folder'] + STATUS] = (len(status), hashlib.sha256(status).hexdigest())
+    page = index_page(p['status']).encode()
+    want[base + SITE['folder'] + 'index.html'] = (len(page), hashlib.sha256(page).hexdigest())
+    for v in p['removed']:
+        for name in PROBES:
+            want[common.base(SITE, v) + name] = None
+    return want
+
+
+def served_right(url, expected):
+    status, body = get(url)
+    if expected is None:
+        return status == 404, status
+    return status == 200 and body is not None and (len(body), hashlib.sha256(body).hexdigest()) == expected, status
+
+
+def check(want, window=WINDOW, wait=ROUND_WAIT, clock=time.monotonic, sleep=time.sleep):
+    """Retry until every URL answers as expected, for up to window seconds.
+
+    A deploy can report success before Pages serves the new files, and a
+    removed file can be served from cache for 10 to 15 minutes (contract
+    section 4). A wrong answer inside the window is transient. Return the
+    URLs still wrong at the end, with their last status.
+    """
+    pending = dict(want)
+    last = {}
+    start = clock()
+    while True:
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            results = dict(zip(pending, pool.map(lambda u: served_right(u, pending[u]), pending)))
+        for url, (ok, status) in results.items():
+            if ok:
+                pending.pop(url)
+            last[url] = status
+        print(f'{len(want) - len(pending)} of {len(want)} right after {int(clock() - start)} s', flush=True)
+        if not pending or clock() - start >= window:
+            return {u: last[u] for u in pending}
+        sleep(wait * (3 if 429 in last.values() else 1))
+
+
+def weekly(read, out, live=None):
+    """Every source file of every published version, and every Pages row of every hosted version.
+
+    live is the parsed live status.json. A version counts as hosted only when
+    hosted.json lists it, suspended.json does not, and the live site serves
+    it. Writes out/verdict.json: per version, definite and transient failures.
+    """
+    hosted, suspended, _ = read_state()
+    live_versions = (live or {}).get('versions', {})
+    verdict = {}
+    for v in sorted(published(read), key=order):
+        failures = {'definite': [], 'transient': []}
+        serving = v in hosted and v not in suspended and live_versions.get(v, {}).get('state') == 'hosted'
+        if v in hosted and v not in suspended and live is None:
+            failures['transient'].append('status.json: the live site did not say which versions it serves')
+        with tempfile.TemporaryDirectory(dir=os.environ.get('RUNNER_TEMP') or None) as tmp:
+            try:
+                data, c = fetched_inventory(read, v, tmp)
+            except (pipeline.Unproven, pipeline.Unsure) as error:
+                # No definite answer: an attestation outage looks like a missing attestation.
+                failures['transient'].append(f'inventory: {error}')
+                data = None
+            except (SystemExit, ValueError) as error:
+                failures['definite'].append(f'inventory: {error}')
+                data = None
+            except Exception as error:  # noqa: BLE001 - every failure is classified and reported
+                failures['transient'].append(f'inventory: {error!r}')
+                data = None
+            if data:
+                rows = {r['url'].rsplit('/', 1)[1]: [r['size'], r['sha256']] for r in data['files'] if 'url' in r}
+                for name, pin in rows.items():
+                    if c.get(name) != pin:
+                        failures['definite'].append(f'{name}: the release asset differs from the inventory')
+                found = pipeline.anonymous(v, rows)
+                failures['definite'] += found['definite']
+                failures['transient'] += found['transient']
+                if serving:
+                    wrong = check({SITE['origin'] + r['path']: (r['size'], r['sha256'])
+                                   for r in data['files'] if 'path' in r}, window=0)
+                    for url, status in wrong.items():
+                        # Wrong bytes, 404 and 410 are definite (contract section 6).
+                        kind = 'definite' if status in (200, 404, 410) else 'transient'
+                        failures[kind].append(f'{url}: status {status}')
+        verdict[v] = dict(hosted=serving, **failures)
+    Path(out).mkdir(parents=True, exist_ok=True)
+    (Path(out)/'verdict.json').write_bytes(common.dumps(verdict))
+    return verdict
+
+
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    env = os.environ
+    read = (lambda p: pipeline.api(p))
+    if a[:1] == ['plan'] and len(a) in (2, 3):
+        result = plan(read, a[2].split() if len(a) == 3 else (), live_status())
+        Path(a[1]).write_bytes(common.dumps(result))
+        print(json.dumps(result, indent=1))
+        if env.get('GITHUB_OUTPUT'):
+            pipeline.emit(env, dict(plan=json.dumps(result, sort_keys=True, separators=(',', ':')),
+                                    changed=str(result['changed']).lower(),
+                                    removal_only=str(result['removal_only']).lower()))
+    elif a[:1] == ['build'] and len(a) == 3:
+        # The Pages artifact is OUT/<folder>, served at <origin><folder>.
+        print('Site bytes', build(read, a[2], common.read_json(a[1])), 'in', Path(a[2])/SITE['folder'])
+    elif a[:1] == ['check'] and len(a) == 2:
+        p = common.read_json(a[1])
+        inventories = {}
+        for v in p['served']:
+            with tempfile.TemporaryDirectory(dir=env.get('RUNNER_TEMP') or None) as tmp:
+                inventories[v] = fetched_inventory(read, v, tmp)[0]
+        wrong = check(expectations(p, inventories))
+        require(not wrong, 'Pages does not serve the deploy after 15 minutes: '
+                + ', '.join(f'{u} ({s})' for u, s in list(wrong.items())[:10]))
+        print('Pages serves every row of every hosted version, and removed versions are gone.')
+    elif a[:1] == ['sources'] and len(a) == 2:
+        try:
+            live = live_status()
+        except ValueError as error:
+            print('Could not read the live status.json:', error)
+            live = None
+        print(json.dumps(weekly(read, a[1], live), indent=1))
+    else:
+        sys.exit(__doc__)

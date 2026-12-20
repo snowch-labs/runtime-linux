@@ -76,3 +76,24 @@ python3 -B -m unittest discover -s tools/release
 
 The unit tests use small fixtures and the file names of a real sealed
 tree in `testdata/tree-names.txt`.
+
+## Release workflows
+
+- `seal.cjs` puts the reviewed snapshot from the capture artifact into a
+  freshly assembled tree, without capturing again. It refuses a snapshot
+  that is not the reviewed SHA-256 and size, or whose machine key or
+  session helper differs from the tree's.
+- `pipeline.py` runs the jobs of `release.yml`: `plan`, `artifact`,
+  `snapshot`, `record`, `stage` and `publish`. It finds the capture
+  artifact by the run that `expect.snapshot` in the manifest names, and
+  fails closed on anything unexpected.
+- `hosting.py` builds and checks the Pages site: `plan`, `build`,
+  `check` and the hosting check's `sources`.
+- `watch.py` acts on the hosting check: `gate` and `report`.
+
+Release notes live in `release/notes/`. Placeholders such as
+`{{files}}` and `{{inventory_sha256}}` are filled from the built files.
+The notes must keep both warnings.
+
+The tests use a fake GitHub API and a local server. They cannot prove a
+real publication, attestation or Pages deploy.

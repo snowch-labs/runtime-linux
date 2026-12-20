@@ -50,9 +50,10 @@ points at them. If they disagree with it, they win.
 
 | File | Idle form | Meaning |
 | --- | --- | --- |
-| `release/manifest.json` | `null` | The next release: `version`, `title`, `notes` and optional `expect`. |
+| `release/manifest.json` | `null` | The next release: `version`, `title`, `notes` and `expect.snapshot`, the reviewed snapshot's capture run, SHA-256 and size. |
 | `release/hosted.json` | `{"hosted": []}` | The versions Pages must serve, at most two. |
 | `release/suspended.json` | `{"suspended": []}` | Versions whose binary is suspended. Every deploy leaves them out. |
+| `release/rights.json` | `{"withdrawn": {}}` | Versions withdrawn for a rights reason, each with a short notice for `status.json`. Only the owner's recorded decision in an incident sets one. Such a version is never hosted unless suspended. |
 
 These files are policy, not state:
 
@@ -76,6 +77,8 @@ python3 -B -m unittest discover -s tools/checks
 python3 -B -m unittest discover -s tools/base
 python3 -B -m unittest discover -s tools/supplement
 python3 -B -m unittest discover -s tools/release
+node --test 'tools/release/*.test.cjs'
+for file in tools/release/*.cjs; do node --check "$file"; done
 node --test 'runtime/*.test.mjs' 'tools/capture/*.test.*'
 for file in tools/capture/*.cjs; do node --check "$file"; done
 python3 -B tools/checks/release_state.py
@@ -162,3 +165,34 @@ snapshot's SHA-256 and size are inputs. The tree must hold exactly that
 snapshot. See its [README](tools/release/README.md). It writes only into
 its output folder. Never change `components.json` or `licences.json` to
 make a check pass. They record what the licensing review accepted.
+
+## Release, Pages and the hosting check
+
+Three workflows run the release. Each job has only the permissions in
+the contract's table, and every action is pinned by commit.
+
+- [Release](.github/workflows/release.yml) runs after `Checks` passes on
+  a push to `main`. `pipeline.py plan` does nothing when the manifest is
+  null. Otherwise it finds the capture run that `expect.snapshot` names.
+  The run must be `capture.yml` on `main` and have passed, and no file
+  that makes the snapshot may have changed since. Its artifact `snapshot`
+  must hold the reviewed `prepared.gz`. The build assembles the base,
+  rebuilds the supplement, seals that snapshot into the tree with
+  `seal.cjs` without capturing again, and runs `make.py`. The publish job
+  attests every file, publishes them together as a prerelease and checks
+  every anonymous download. On a definite failure it removes only the
+  offline archive. Source files stay.
+- [Pages](.github/workflows/pages.yml) runs after `Release` passes.
+  `hosting.py` deploys every version that `hosted.json` lists and
+  `suspended.json` does not, from its own release, after checking every
+  source file. It writes `status.json` and `index.html` at the root, then
+  checks the decoded bytes of every row for up to 15 minutes. Run it by
+  hand with versions to take down for a removal-only deploy.
+- [Hosting check](.github/workflows/weekly.yml) runs weekly, and hourly
+  while its issue is open. A definite failure of a hosted version, or 24
+  hours of transient failures, starts a removal-only deploy.
+  `watch.py` opens, updates and closes the issue.
+
+Record a removal-only suspension in `suspended.json` by pull request.
+Only that pull request, or one that clears it, changes what a normal
+deploy serves for that version.

@@ -1,0 +1,121 @@
+name: Pages
+# Deploys the versions release/hosted.json lists and suspended.json does not,
+# each from its own published release, after the Release run for the same
+# commit passed. A deploy replaces the whole site: a retired version's binary
+# comes down, its source stays on its release. Root status.json says which
+# versions are hosted, retired or suspended. See tools/release/README.md.
+#
+# Run by hand only for a removal-only deploy: name the hosted versions to take
+# down. Nothing else changes, and nothing waits for review. A later deploy keeps
+# them down until a reviewed pull request records them in suspended.json.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      suspend:
+        description: Hosted versions to take down now, space separated
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  plan:
+    if: >-
+      github.repository_id == '1504450567' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      changed: ${{ steps.plan.outputs.changed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Decide what Pages serves
+        id: plan
+        run: python3 -B tools/release/hosting.py plan "$RUNNER_TEMP/plan.json" "$SUSPEND"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUSPEND: ${{ inputs.suspend }}
+
+  site:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: pages-site
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Every source file of every served version is checked anonymously first,
+      # except in a removal-only deploy. Each version's files come from its
+      # attested offline archive and are checked against its inventory.
+      - name: Build the site from the published releases
+        run: |
+          set -euo pipefail
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          python3 -B tools/release/hosting.py build "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/site"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/site/runtime-linux
+
+  deploy:
+    needs: site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  check:
+    needs: [plan, deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Retries for up to 15 minutes: decoded bytes of every row of every served
+      # version, status.json, the root index, and removed versions gone.
+      - name: Check that Pages serves exactly the deploy
+        run: |
+          set -euo pipefail
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          python3 -B tools/release/hosting.py check "$RUNNER_TEMP/plan.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.outputs.plan }}
