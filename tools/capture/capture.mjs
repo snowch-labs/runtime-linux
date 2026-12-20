@@ -9,11 +9,14 @@
 // install.mjs at 2110b8bd6f11dcc908d5addafe097e6617525578, under the MIT terms
 // in tools/supplement/BUILD-LICENSE.txt. Changed from those files: the tool,
 // helper and pin come in as arguments; the helper is never fetched; the
-// TinyCC check is part of the capture; nothing from a course is loaded.
+// TinyCC check is part of the capture; nothing from a course is loaded; the
+// copies in the host folder are removed before the state is saved.
 
-const PROGRAM = '#include <stdio.h>\nint main(void){puts("preparation");return 0;}\n';
+const PROGRAM = '#include <stdio.h>\n#include <stdbool.h>\n#include <limits.h>\n' +
+  'int main(void){bool b=true;printf("%d %u %.1f\\n",b,UINT_MAX,2.5);return 0;}\n';
 
-// Copy TinyCC and its header from the host folder into /tmp/tiny.
+// Copy TinyCC, its helper library and its headers from the host folder into
+// /tmp/tiny, where -B/tmp/tiny makes TinyCC look for them.
 async function install(vm, tool) {
   for (const [name, bytes] of tool) await vm.create_file('/' + name, Uint8Array.fromBase64(bytes));
   await new Promise((resolve, reject) => {
@@ -31,7 +34,7 @@ async function install(vm, tool) {
     };
     vm.add_listener('serial0-output-byte', handler);
     vm.serial0_send('mkdir -p /tmp/tiny/include && cp /mnt/host/*.h /tmp/tiny/include/ && ' +
-      'cp /mnt/host/tcc /tmp/tiny/ && chmod 700 /tmp/tiny/tcc && echo TINY_READY\n');
+      'cp /mnt/host/tcc /mnt/host/libtcc1.a /tmp/tiny/ && chmod 700 /tmp/tiny/tcc && echo TINY_READY\n');
   });
 }
 
@@ -60,17 +63,28 @@ export async function capture(root, {tool, helper, helperPin}) {
     await guest.ready;
     await install(vm, tool);
     // A disposable compile. It is not run. The trace must show the guest's
-    // glibc and startup files, the one-line header and no TinyCC runtime archive.
+    // glibc headers, startup files and libc, TinyCC's own stdbool.h and its
+    // helper library. This also leaves glibc's headers in the guest's memory.
     const r = await guest.run(tinycc.command + ' -vv -o /tmp/check -' + tinycc.libraries +
       ' && rm /tmp/check', PROGRAM);
     const trace = r.out + r.err;
-    if (r.status || r.expired || /libtcc1/.test(trace) || !trace.includes('libc.so.6') ||
-        !trace.includes('/tmp/tiny/include/stdio.h') || !trace.includes('crtn.o'))
+    if (r.status || r.expired || !trace.includes('libc.so.6') ||
+        !trace.includes('/usr/include/stdio.h') || !trace.includes('/tmp/tiny/include/stdbool.h') ||
+        !trace.includes('/tmp/tiny/libtcc1.a') || !trace.includes('crtn.o'))
       throw Error('TinyCC check failed: ' + JSON.stringify(r));
     // Stage the session helper. restore runs it after every restore.
     await vm.create_file('/session', program);
     const s = await guest.run('cp /mnt/host/session /tmp/session && chmod 700 /tmp/session');
     if (s.status || s.expired) throw Error('Helper installation failed');
+    // Remove the copies in the host folder, so the saved state holds each tool
+    // once, where it is used. The host folder must then be empty, in the guest
+    // and in the emulator's file system.
+    const names = ['session', ...tool.map(([name]) => name)];
+    if (!names.every((name) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(name))) throw Error('Unexpected tool name');
+    const c = await guest.run('cd /mnt/host && rm -- ' + names.join(' ') + ' && sync && ls -A /mnt/host');
+    if (c.status || c.expired || c.out !== '') throw Error('Host folder cleanup failed: ' + JSON.stringify(c));
+    for (const name of names)
+      if (await vm.read_file('/' + name).then(() => true, () => false)) throw Error('Host folder still has ' + name);
     await new Promise((done) => setTimeout(done, 150));
     owner.signal.throwIfAborted();
     const bytes = new Uint8Array(await vm.save_state());

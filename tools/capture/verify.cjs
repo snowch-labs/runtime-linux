@@ -23,6 +23,17 @@ const stage = require('./stage.cjs');
 
 const HOST = 'snowch-labs.github.io';
 const BLANK = Buffer.from('<!doctype html><meta charset="utf-8"><title>runtime-linux check</title>');
+// A program that needs TinyCC's helper library: a user variadic function
+// (__va_arg), unsigned long long to and from double (__floatundidf,
+// __fixunsdfdi) and alloca.
+const HELPED = '#include <stdio.h>\n#include <stdarg.h>\n#include <alloca.h>\n#include <string.h>\n' +
+  'static int sum(int n, ...) { va_list ap; va_start(ap, n); int s = 0;\n' +
+  '  for (int i = 0; i < n; i++) s += va_arg(ap, int); va_end(ap); return s; }\n' +
+  'int main(void) { volatile unsigned long long u = 18446744073709551615ULL; volatile double big = 1e19;\n' +
+  '  double d = (double)u; unsigned long long v = (unsigned long long)big;\n' +
+  '  char *p = alloca(8); strcpy(p, "alloca");\n' +
+  '  printf("%d %.0f %llu %s\\n", sum(3, 1, 2, 3), d, v, p); return 0; }\n';
+const HELPED_OUT = '6 18446744073709551616 10000000000000000000 alloca\n';
 
 // A throwaway certificate for the local HTTPS server. It is never kept.
 function certificate() {
@@ -39,7 +50,7 @@ function certificate() {
 
 // Runs in the page. Start the runtime, then compile and run C with TinyCC
 // (only a restored guest has it) and with GCC.
-async function exercise(folder) {
+async function exercise({folder, helped}) {
   const runtime = await import(folder + 'runtime.mjs');
   const owner = new AbortController();
   let failure = null;
@@ -50,13 +61,20 @@ async function exercise(folder) {
   try {
     result.nproc = (await guest.run('nproc')).out.trim();
     if (restored) {
-      // What the snapshot carries beyond the base guest.
-      const carried = await guest.run('cd / && sha256sum tmp/session tmp/tiny/tcc tmp/tiny/include/stdio.h && ls -A /mnt/host');
+      // What the snapshot carries beyond the base guest, where it is used.
+      const carried = await guest.run('cd / && sha256sum tmp/session tmp/tiny/tcc tmp/tiny/libtcc1.a ' +
+        'tmp/tiny/include/*.h');
       result.carried = carried.out;
+      // The capture removed the copies it put in the host folder.
+      const host = await guest.run('ls -A /mnt/host');
+      result.host_folder = {status: host.status, out: host.out};
       const tiny = await guest.run(runtime.tinycc.command + ' -o /tmp/tiny-hello -' +
         runtime.tinycc.libraries + ' && /tmp/tiny-hello',
       '#include <stdio.h>\nint main(void){puts("hello from TinyCC");return 0;}\n');
       result.tinycc = {status: tiny.status, out: tiny.out, err: tiny.err.slice(0, 400)};
+      const library = await guest.run(runtime.tinycc.command + ' -o /tmp/tiny-helped -' +
+        runtime.tinycc.libraries + ' && /tmp/tiny-helped', helped);
+      result.helper_library = {status: library.status, out: library.out, err: library.err.slice(0, 400)};
     }
     await vm.prepareCompiler();
     const gcc = await guest.run('gcc -std=c17 -Wall -Wextra -x c -o /tmp/gcc-hello - && /tmp/gcc-hello',
@@ -79,7 +97,7 @@ async function check(browser, {name, origin, folder, server, expect}) {
   const from = server.log.length;
   try {
     await page.goto(origin + '/check/');
-    const result = await page.evaluate(exercise, origin + folder);
+    const result = await page.evaluate(exercise, {folder: origin + folder, helped: HELPED});
     const served = server.log.slice(from).map((row) => row.path);
     const report = {case: name, origin, folder, ...result,
       state_requested: served.includes(folder + stage.STATE)};
@@ -94,9 +112,14 @@ async function check(browser, {name, origin, folder, server, expect}) {
     assert.equal(report.state_requested, expect.stateRequested, name + ': snapshot requested');
     if (expect.restored) {
       assert.deepEqual([result.tinycc.status, result.tinycc.out], [0, 'hello from TinyCC\n']);
+      assert.deepEqual([result.helper_library.status, result.helper_library.out], [0, HELPED_OUT]);
       const pin = stage.pins();
-      assert.ok(result.carried.startsWith(pin.get('session') + '  tmp/session\n' +
-        pin.get('src/tcc') + '  tmp/tiny/tcc\n'), 'Snapshot carries other tools');
+      const headers = [...pin.keys()].filter((name) => name.startsWith('src/include/')).sort();
+      assert.equal(result.carried, [['session', 'tmp/session'], ['src/tcc', 'tmp/tiny/tcc'],
+        ['src/libtcc1.a', 'tmp/tiny/libtcc1.a'],
+        ...headers.map((name) => [name, 'tmp/tiny/include/' + path.basename(name)])]
+        .map(([name, at]) => pin.get(name) + '  ' + at + '\n').join(''), 'Snapshot carries other tools');
+      assert.deepEqual(result.host_folder, {status: 0, out: ''}, 'Host folder is not empty');
     } else assert.equal(result.tinycc, undefined);
     assert.deepEqual([result.gcc.status, result.gcc.out], [0, 'GCC sum 55\n']);
     console.log(JSON.stringify({...report, passed: true}));

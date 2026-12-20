@@ -24,15 +24,17 @@ import {ping} from './ping.mjs';
 // The folder this module was served from. The loader binds the snapshot to it.
 export const root = new URL('.', import.meta.url).href;
 
-// How to call the TinyCC that the snapshot carries. It has no headers or
-// startup files of its own. It uses the guest's glibc startup files and libc,
-// and a one-line stdio.h that declares puts only. Append the output and input
-// options, then `libraries`.
+// How to call the TinyCC that the snapshot carries. It has its own small
+// headers (stddef.h, stdarg.h, stdbool.h, float.h and a few more) and its
+// runtime helper library libtcc1.a, and no startup files. It uses the guest's
+// glibc headers, startup files and libc. Append the output and input options,
+// then `libraries`. libtcc1.a comes after libc and before crtn.o, the order
+// TinyCC uses itself.
 const lib = '/usr/lib/x86_64-linux-gnu';
 export const tinycc = Object.freeze({
   command: '/tmp/tiny/tcc -B/tmp/tiny -Wall -nostdlib -nostdinc -I/tmp/tiny/include ' +
-    lib + '/crt1.o ' + lib + '/crti.o',
-  libraries: ' -lc ' + lib + '/crtn.o',
+    '-I/usr/include/x86_64-linux-gnu -I/usr/include ' + lib + '/crt1.o ' + lib + '/crti.o',
+  libraries: ' -lc /tmp/tiny/libtcc1.a ' + lib + '/crtn.o',
 });
 
 // The sealed descriptor, or null when this folder has no snapshot.

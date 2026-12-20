@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Rebuild the TinyCC compiler and the session helper from pinned inputs and
-# compare them with the digests RC.7 used. Ported from shared's
+# Rebuild the TinyCC compiler, its runtime helper library and the session
+# helper from pinned inputs and compare them with their pins. TinyCC and the
+# helper have the digests RC.7 used. Ported from shared's
 # platform/release/build.sh at e1382c1: the input downloads, the pinned
 # Debian image and the offline rebuild. The capture is left out.
 # Needs Docker, network access to deb.debian.org and Docker Hub, and Python 3.
@@ -39,6 +40,16 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
       exit 1
     fi
     tail -2 "$out/rebuild.log"
+    # The TinyCC runtime helper library libtcc1.a, built by the TinyCC just
+    # built, from the same source, with the lib/Makefile of that source.
+    # rebuild.sh is a copy, so this step lives here. The TinyCC headers are
+    # already in src/include, from the source.
+    if ! (cd "$out/tools/src" && LC_ALL=C SOURCE_DATE_EPOCH=0 make -C lib ../libtcc1.a) \
+        >>"$out/rebuild.log" 2>&1; then
+      tail -40 "$out/rebuild.log" >&2
+      exit 1
+    fi
+    (cd "$out/tools" && sha256sum src/libtcc1.a src/include/*.h)
     # The licence texts that travel with the supplement, from the same image.
     mkdir "$out/tools/licences"
     cp /usr/share/common-licenses/GPL-2 /usr/share/common-licenses/LGPL-2 \

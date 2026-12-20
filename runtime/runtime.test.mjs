@@ -105,10 +105,12 @@ test('a binding without a staged helper or in the wrong form is refused', async 
   }
 });
 
-test('the TinyCC command uses the guest startup files and no TinyCC runtime archive', async t => {
+test('the TinyCC command uses its own headers first, then glibc, and its helper library', async t => {
   const {runtime} = await fixture(t);
   assert.match(runtime.tinycc.command, /^\/tmp\/tiny\/tcc -B\/tmp\/tiny .*-nostdlib -nostdinc /);
+  assert.match(runtime.tinycc.command,
+    / -I\/tmp\/tiny\/include -I\/usr\/include\/x86_64-linux-gnu -I\/usr\/include /);
   assert.match(runtime.tinycc.command, /crt1\.o .*crti\.o$/);
-  assert.equal(runtime.tinycc.libraries, ' -lc /usr/lib/x86_64-linux-gnu/crtn.o');
+  assert.equal(runtime.tinycc.libraries, ' -lc /tmp/tiny/libtcc1.a /usr/lib/x86_64-linux-gnu/crtn.o');
   assert.ok(Object.isFrozen(runtime.tinycc));
 });

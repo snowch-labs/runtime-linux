@@ -1,8 +1,10 @@
 # TinyCC and session helper supplement
 
 RC.7 and RC.8 added two tools to the RC.4 guest: a TinyCC compiler and a
-small session helper. Both link musl statically. This folder rebuilds
-them from pinned inputs. It does not put them in a guest.
+small session helper. Both link musl statically. This runtime also ships
+TinyCC's own headers and its runtime helper library `libtcc1.a`, as the
+owner decided on 2026-12-20. This folder rebuilds all of them from
+pinned inputs. It does not put them in a guest.
 [tools/capture](../capture/README.md) does that when it captures the
 snapshot.
 
@@ -24,11 +26,20 @@ These files are this repository's own:
 - `build.sh` is ported from shared's `platform/release/build.sh`. It
   downloads the four inputs from Debian, checks each size and SHA-256,
   and runs `rebuild.sh` offline in the Debian image RC.7 was built with.
+  In the same container, still offline, it then builds `libtcc1.a` with
+  the TinyCC just built, from the same source, with that source's
+  `lib/Makefile` (`make -C lib ../libtcc1.a`). `rebuild.sh` is a copy,
+  so this step is in `build.sh`.
 - `outputs.sha256` pins what the rebuild must produce. The `session` and
   `src/tcc` digests are the ones RC.7's capture checked, in shared's
   `platform/experiments/rc6/fixture.cjs` and C Foundry's
   `experiments/rc6/compiler.cjs`. The notice and licence digests are
-  those of the RC.7 source supplement.
+  those of the RC.7 source supplement. `src/libtcc1.a` and the seven
+  headers in `src/include/` are new in this runtime. The headers are
+  files of the pinned source as they are. `libtcc1.a` holds
+  `libtcc1.o`, `alloca86_64.o`, `alloca86_64-bt.o`, `va_list.o` and
+  `dsohandle.o`. TinyCC's archiver writes no dates, so the build is
+  repeatable.
 
 ## Rebuild
 
@@ -46,7 +57,19 @@ compiler.
 
 ## Licences
 
-TinyCC is LGPL-2.1. musl is MIT. The session helper is MIT. The Debian
+TinyCC is LGPL-2.1. musl is MIT. The session helper is MIT.
+
+TinyCC's headers fall under Debian's `Files: *` stanza, LGPL-2.1+,
+except `include/varargs.h`, which is public domain. In `libtcc1.a`,
+`libtcc1.o` is built from `lib/libtcc1.c`, which Debian lists as GPL-2+.
+Its header adds the runtime exception: "In addition to the permissions
+in the GNU General Public License, the Free Software Foundation gives
+you unlimited permission to link the compiled version of this file into
+combinations with other programs, and to distribute those combinations
+without any restriction coming from the use of this file." The other
+members come from files without a licence header, under `Files: *`,
+LGPL-2.1+. A program that TinyCC links with `libtcc1.a` gets copies of
+these members. The licensing review must confirm this reading. The Debian
 copyright file for TinyCC, musl's COPYRIGHT and the GPL-2, LGPL-2 and
 LGPL-2.1 texts come out of the build and are pinned in `outputs.sha256`.
 They must ship with any release that carries these tools. `repack.py`

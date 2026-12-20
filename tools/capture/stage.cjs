@@ -10,7 +10,8 @@
 // - it writes files into one version folder instead of a map in memory;
 // - the folder must match its SHA256SUMS first, and SHA256SUMS is written
 //   again at each step;
-// - the session helper and TinyCC pins come from tools/supplement/outputs.sha256;
+// - the pins of the session helper, TinyCC, libtcc1.a and TinyCC's headers come
+//   from tools/supplement/outputs.sha256;
 // - the loader and runtime modules get the directions comment that section 2
 //   of the runtime release contract asks for;
 // - the hosted folder is fixed by the version, and the helper file is never
@@ -200,19 +201,27 @@ function pins() {
   return rows;
 }
 
-// The rebuilt session helper and TinyCC from tools/supplement/build.sh, checked
-// against their pins. TinyCC goes in with a one-line stdio.h that declares puts.
+// The rebuilt session helper, TinyCC, its helper library libtcc1.a and its own
+// headers (include/*.h of its source) from tools/supplement/build.sh, each
+// checked against its pin. The guest's glibc headers in /usr/include supply
+// the rest. tool lists [name, base64] pairs for the host folder.
 function toolchain(supplement) {
   const pin = pins();
-  const helper = fs.readFileSync(path.join(supplement, 'session'));
-  assert.equal(sha(helper), pin.get('session'), 'Session helper differs from its pin');
-  const tcc = fs.readFileSync(path.join(supplement, 'src/tcc'));
-  assert.equal(sha(tcc), pin.get('src/tcc'), 'TinyCC differs from its pin');
+  const pinned = (name) => {
+    const bytes = fs.readFileSync(path.join(supplement, name));
+    assert.equal(sha(bytes), pin.get(name), name + ' differs from its pin');
+    return bytes;
+  };
+  const helper = pinned('session');
+  const headers = fs.readdirSync(path.join(supplement, 'src/include')).sort();
+  assert.deepEqual(headers.map((name) => 'src/include/' + name),
+    [...pin.keys()].filter((name) => name.startsWith('src/include/')).sort(), 'TinyCC headers differ from their pins');
   return {
     helper,
     tool: [
-      ['tcc', tcc.toString('base64')],
-      ['stdio.h', Buffer.from('extern int puts(const char *);\n').toString('base64')],
+      ['tcc', pinned('src/tcc').toString('base64')],
+      ['libtcc1.a', pinned('src/libtcc1.a').toString('base64')],
+      ...headers.map((name) => [name, pinned('src/include/' + name).toString('base64')]),
     ],
   };
 }

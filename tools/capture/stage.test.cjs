@@ -188,7 +188,7 @@ test('the toolchain must match the supplement pins', (t) => {
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'session'), 'not the helper');
   fs.writeFileSync(path.join(dir, 'src/tcc'), 'not tcc');
-  assert.throws(() => stage.toolchain(dir), /Session helper differs from its pin/);
+  assert.throws(() => stage.toolchain(dir), /session differs from its pin/);
 });
 
 // A v86 state as libv86.mjs writes it: a 32-byte header, JSON, then buffers.

@@ -85,8 +85,17 @@ class Pins(unittest.TestCase):
 
     def test_outputs(self):
         outputs = pins('outputs.sha256')
-        for name in ('session', 'src/tcc', 'src/debian/copyright', 'musl-1.2.3/COPYRIGHT'):
+        for name in ('session', 'src/tcc', 'src/libtcc1.a', 'src/debian/copyright', 'musl-1.2.3/COPYRIGHT'):
             self.assertIn(name, outputs)
+        # The seven headers of TinyCC's own include folder, and no others.
+        headers = {name for name in outputs if name.startswith('src/include/')}
+        self.assertEqual(headers, {'src/include/' + name for name in (
+            'float.h', 'stdalign.h', 'stdarg.h', 'stdbool.h', 'stddef.h', 'stdnoreturn.h', 'varargs.h')})
+
+    def test_build_makes_the_helper_library_offline_from_the_same_source(self):
+        script = (HERE/'build.sh').read_text()
+        self.assertIn('make -C lib ../libtcc1.a', script)
+        self.assertLess(script.index('--network none'), script.index('make -C lib ../libtcc1.a'))
 
     def test_scripts_parse(self):
         for name in ('rebuild.sh', 'build.sh'):
