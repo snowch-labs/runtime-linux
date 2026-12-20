@@ -32,3 +32,9 @@ test('capture needs the blank page in a clean browser', async (t) => {
     await assert.rejects(capture('/runtime-linux/v0.2.0-rc.1/', args), /clean browser/);
   }
 });
+
+test('capture needs a marker of 48 hex digits', async (t) => {
+  page(t, 'http://127.0.0.1:8000/capture/');
+  for (const marker of [undefined, 'ab', 'g'.repeat(48)])
+    await assert.rejects(capture('/runtime-linux/v0.2.0-rc.1/', {...args, marker}), /Unexpected marker/);
+});

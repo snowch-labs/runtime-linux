@@ -15,24 +15,39 @@
 // runs one throwaway program with GCC before saving (see capture.mjs). The
 // owner chose warm-gcc on 2026-12-20 while GCC is the default compiler. The
 // report and its digest name the method.
-// CAPTURE_BASE_REPORT may name the JSON assemble.py printed. Its base source
-// entry then goes into the digest.
+// The digest's "sources" lists where the source of this snapshot can be
+// had before any release exists (decision 39 of the release contract):
+//   CAPTURE_SUPPLEMENT_REPORT  the JSON source.py printed
+//   CAPTURE_SUPPLEMENT_URL     the URL of the supplement-source artifact of
+//                              this run, which the workflow uploads first
+//   CAPTURE_BASE_REPORT        the JSON assemble.py printed: the rc.4 base
+//                              source asset, notices and licence texts
+// In a workflow run (GITHUB_RUN_ID set), the capture fails if any of these is
+// missing, or if the checkout is not clean.
+//
+// Every capture is scanned (scan.cjs) before it is sealed into the artifact:
+// for this machine's paths, names and tokens, the capture server's address,
+// URL hosts that are not the guest's own text, and the marker file that was
+// in the host folder. The second capture is saved once more while the marker
+// is there, to show that the scan finds it.
 //
 // The second capture is only compared with the first. It is not kept.
 //
 // The capture runs at http://127.0.0.1:<port>/runtime-linux/<version>/, the
-// same path as the hosted folder (release/site.json). Nothing in the guest's memory names a URL.
+// same path as the hosted folder (release/site.json). The scan shows that
+// the state names neither that address nor the hosted one.
 // The binding to https://snowch-labs.github.io/runtime-linux/<version>/ is
 // written into profile-data.mjs afterwards, by stage().
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
 const {serve} = require('./serve.cjs');
+const scanner = require('./scan.cjs');
 const stage = require('./stage.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
-// The files the snapshot's source includes from this repository.
 const METHODS = ['warm-gcc', 'normal'];
 const DEFAULT_METHOD = 'warm-gcc';
 
@@ -44,23 +59,51 @@ function method(env = process.env) {
 
 // Where the snapshot's source can be had before a release exists: the
 // supplement source file uploaded by the same run (pinned in
-// tools/supplement/source.sha256), the base source, and this repository at
-// the capture commit.
+// tools/supplement/source.sha256), the rc.4 base source asset, and this
+// repository at the capture commit, with the rc.4 notices and licence texts.
 function sources(commit, env = process.env) {
   const pin = fs.readFileSync(path.join(ROOT, 'tools/supplement/source.sha256'), 'utf8').trimEnd().split('  ');
   assert.equal(pin[1], 'supplement-source.tar', 'Unexpected source.sha256');
-  const base = env.CAPTURE_BASE_REPORT ? JSON.parse(fs.readFileSync(env.CAPTURE_BASE_REPORT, 'utf8')).source : null;
-  const repository = env.GITHUB_REPOSITORY || 'snowch-labs/runtime-linux';
+  const read = (name) => env[name] ? JSON.parse(fs.readFileSync(env[name], 'utf8')) : null;
+  const made = read('CAPTURE_SUPPLEMENT_REPORT')?.[pin[1]] ?? null;
+  if (made) assert.equal(made.sha256, pin[0], 'The supplement source differs from its pin');
+  const base = read('CAPTURE_BASE_REPORT');
+  const {repository} = stage.site();
+  const github = 'https://github.com/' + repository;
   return {
-    supplement: {artifact: 'supplement-source', file: 'supplement-source.tar', sha256: pin[0]},
-    base,
-    repository: commit ? {commit, archive: 'https://github.com/' + repository + '/archive/' + commit + '.tar.gz'} : null,
+    supplement: {artifact: 'supplement-source', file: pin[1], bytes: made?.bytes ?? null, sha256: pin[0],
+      readme: 'supplement-README.md', url: env.CAPTURE_SUPPLEMENT_URL || null},
+    base: base?.rc4?.source ?? null,
+    // The same bytes, gzipped, as the runtime release will carry them.
+    base_release_file: base?.source ?? null,
+    repository: commit ? {commit, tree: github + '/tree/' + commit, archive: github + '/archive/' + commit + '.tar.gz'} : null,
+    notices: base?.rc4?.notices ?? null,
+    licences: base?.rc4?.licences ?? null,
   };
 }
-const SOURCE = ['runtime', 'tools/base', 'tools/capture', 'tools/supplement', '.github/workflows/capture.yml'];
 
-// The commit the capture ran from, and the git object of each source folder,
+// The fields a workflow run must fill. Throws on the first one missing.
+function requireSources(list) {
+  for (const [key, value] of [['supplement.url', list.supplement.url], ['supplement.bytes', list.supplement.bytes],
+    ['base', list.base], ['base_release_file', list.base_release_file], ['repository', list.repository],
+    ['notices', list.notices], ['licences', list.licences]])
+    assert.ok(value !== null && value !== undefined, 'Source list: ' + key + ' is missing');
+  return list;
+}
+
+// The links a workflow checks after the capture: [url, bytes or null]. The
+// supplement artifact needs a GitHub sign-in, so it is left out.
+function links(list) {
+  return [[list.base.url, list.base.bytes], [list.licences.bundle.url, list.licences.bundle.bytes],
+    [list.repository.tree, null], [list.repository.archive, null], [list.notices.page, null],
+    [list.notices.release, null], [list.licences.page, null]];
+}
+const SOURCE = ['runtime', 'tools/base', 'tools/capture', 'tools/supplement', 'release/site.json',
+  '.github/workflows/capture.yml'];
+
+// The commit the capture ran from, and the git object of each source path,
 // so a release can check that it carries the snapshot with the same files.
+// Null outside a git checkout; capture() refuses that in a workflow run.
 function source() {
   const git = (...args) => execFileSync('git', ['-C', ROOT, ...args], {encoding: 'utf8'}).trim();
   try {
@@ -77,7 +120,9 @@ function run() {
   if (!env.GITHUB_RUN_ID) return null;
   return {repository: env.GITHUB_REPOSITORY, id: Number(env.GITHUB_RUN_ID),
     attempt: Number(env.GITHUB_RUN_ATTEMPT), workflow: env.GITHUB_WORKFLOW_REF, event: env.GITHUB_EVENT_NAME,
-    url: env.GITHUB_SERVER_URL + '/' + env.GITHUB_REPOSITORY + '/actions/runs/' + env.GITHUB_RUN_ID};
+    url: env.GITHUB_SERVER_URL + '/' + env.GITHUB_REPOSITORY + '/actions/runs/' + env.GITHUB_RUN_ID,
+    // Days the workflow keeps this run's artifacts.
+    retention_days: Number(env.CAPTURE_RETENTION_DAYS) || null};
 }
 
 function playwrightVersion() {
@@ -123,7 +168,7 @@ function difference(a, b) {
   };
 }
 
-async function captureOnce(port, version, toolchain, method) {
+async function captureOnce(port, version, toolchain, method, probe) {
   const {chromium} = require('playwright');
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || undefined,
@@ -145,14 +190,21 @@ async function captureOnce(port, version, toolchain, method) {
     page.setDefaultTimeout(240000);
     await page.goto('http://127.0.0.1:' + port + '/capture/');
     const started = Date.now();
+    const marker = crypto.randomBytes(24).toString('hex');
     const result = await page.evaluate(async (args) => {
       const {capture} = await import('/capture/capture.mjs');
       return capture(args.folder, args);
     }, {folder: stage.folderPath(version), warmGcc: method === 'warm-gcc', tool: toolchain.tool, helper: toolchain.helper.toString('base64'),
-      helperPin: stage.sha(toolchain.helper)});
+      helperPin: stage.sha(toolchain.helper), marker, probe});
     assert.deepEqual(errors, []);
     assert.deepEqual(outside, [], 'Request off loopback');
-    return {...result, ms: Date.now() - started, browser: browser.version()};
+    // The check of the check: saved while the marker file was there, the
+    // state must hold it.
+    if (probe) {
+      const found = scanner.scan(Buffer.from(result.probe, 'base64'), {markers: [['marker', marker]]}).markers_found;
+      assert.deepEqual(found, ['marker'], 'The scan did not find the marker in the host folder');
+    }
+    return {...result, probe: undefined, marker, ms: Date.now() - started, browser: browser.version()};
   } finally {
     clearTimeout(timer);
     await browser.close();
@@ -176,10 +228,12 @@ async function main([base, supplement, output]) {
     ['/capture/capture.mjs', fs.readFileSync(path.join(__dirname, 'capture.mjs'))],
   ]);
   const server = await serve({tree, prefixes: [stage.folderPath(version)], pages});
+  const port = server.port;
   const captures = [];
   try {
     // Two independent captures from the same tree, each in a new browser.
-    for (let i = 0; i < 2; i++) captures.push(await captureOnce(server.port, version, toolchain, chosen));
+    // Only the second, which is not kept, is also saved with the marker.
+    for (let i = 0; i < 2; i++) captures.push(await captureOnce(port, version, toolchain, chosen, i === 1));
   } finally {
     await server.close();
   }
@@ -191,6 +245,19 @@ async function main([base, supplement, output]) {
   }));
   report.reproducible = difference(sealed[0].raw, sealed[1].raw);
   report.stage = stage.stage(tree, version, sealed[0], toolchain.helper);
+  // Scan the snapshot as it will ship: the gzip in the tree, expanded with a
+  // size limit.
+  const shipped = scanner.expand(fs.readFileSync(path.join(tree, stage.STATE)));
+  assert.equal(stage.sha(shipped), report.captures[0].raw_sha256);
+  const guest = [...scanner.guestFiles(tree), toolchain.helper, ...toolchain.tool.map(([, b]) => Buffer.from(b, 'base64'))];
+  report.scan = scanner.scan(shipped, {
+    deny: ['127.0.0.1:' + port, 'localhost:' + port,
+      ...scanner.local(process.env, [ROOT, path.resolve(output), path.resolve(base), path.resolve(supplement)])],
+    markers: captures.map((c, i) => ['host-folder marker of capture ' + (i + 1), c.marker]),
+    sources: guest,
+  });
+  report.scan.second_capture_marker_found_before_removal = true;
+  assert.ok(report.scan.clean, 'The state scan found something: ' + JSON.stringify(report.scan));
   report.tree = {files: stage.listFiles(tree).length,
     bytes: stage.listFiles(tree).reduce((n, f) => n + fs.statSync(path.join(tree, f)).size, 0)};
   stage.verifyTree(tree);
@@ -198,6 +265,11 @@ async function main([base, supplement, output]) {
   // this report beside prepared.gz.
   const pin = stage.pins();
   const built = source();
+  const list = sources(built?.commit);
+  if (process.env.GITHUB_RUN_ID) {
+    assert.ok(built?.clean, 'A workflow capture needs a clean checkout');
+    requireSources(list);
+  }
   report.digest = {
     artifact: stage.ARTIFACT,
     method: chosen,
@@ -207,7 +279,7 @@ async function main([base, supplement, output]) {
     base: {SHA256SUMS: baseSums},
     overlay: {SHA256SUMS: report.overlay.SHA256SUMS},
     source: built,
-    sources: sources(built?.commit),
+    sources: list,
     run: run(),
     tools: {browser: captures[0].browser, node: process.version, playwright: playwrightVersion()},
     supplement: Object.fromEntries(['session', 'src/tcc', 'src/libtcc1.a'].map((name) => [name, pin.get(name)])),
@@ -219,9 +291,16 @@ async function main([base, supplement, output]) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).catch((e) => {
-    console.error(e);
-    process.exitCode = 1;
-  });
+  const args = process.argv.slice(2);
+  if (args[0] === '--links') {
+    // node capture.cjs --links capture.json: one "URL BYTES" line per link.
+    for (const [url, bytes] of links(JSON.parse(fs.readFileSync(args[1], 'utf8')).digest.sources))
+      console.log(url + (bytes === null ? '' : ' ' + bytes));
+  } else {
+    main(args).catch((e) => {
+      console.error(e);
+      process.exitCode = 1;
+    });
+  }
 }
-module.exports = {DEFAULT_METHOD, difference, method, sources};
+module.exports = {DEFAULT_METHOD, SOURCE, difference, links, method, requireSources, sources};

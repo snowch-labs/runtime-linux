@@ -3,9 +3,11 @@
 These tools turn the base tree from `tools/base/assemble.py` into the
 runtime tree for one version, capture a snapshot in headless Chrome and
 check it. They write nothing outside the output folder you give them.
-Nothing here publishes or deploys. The
+Nothing here makes a release or deploys. The
 [Snapshot capture](../../.github/workflows/capture.yml) workflow uploads
-the snapshot as a workflow artifact for review (below).
+the snapshot and its supplement source as workflow artifacts for review
+(below). While they are kept, 90 days for a run on `main` and 1 day for a
+pull request run, any signed-in GitHub user can download them.
 
 The runtime's address comes from one setting, `release/site.json`: the
 hosted folder, the directions comment and the paths here all follow it.
@@ -32,17 +34,20 @@ for one core.
    `tools/supplement/outputs.sha256`. It compiles a test program once
    without running it and checks the compiler trace: glibc's `stdio.h`,
    TinyCC's `stdbool.h`, `libtcc1.a`, the guest's startup files and libc.
-   It stages the session helper in `/tmp/session`, removes every copy it
-   put in the 9p host folder (`/mnt/host`), checks that the folder is
-   empty, and saves the machine state. It does this twice, each time in a
-   new browser, and compares the two states. Only the first is kept.
+   It stages the session helper in `/tmp/session`. It writes a marker
+   file with a new random value to the 9p host folder (`/mnt/host`); the
+   guest never opens it. It removes every file it put there, checks that
+   the folder is empty, and saves the machine state. It does this twice,
+   each time in a new browser, and compares the two states. Only the first
+   is kept. The second is also saved once while the marker file is there.
 3. `stage.cjs` `stage()` seals the first capture. It writes
    `prepared.gz` and adds the binding to
    `https://snowch-labs.github.io/runtime-linux/<version>/` to
-   `profile-data.mjs`. The guest's memory names no URL. The binding is
-   only in `profile-data.mjs`. `capture.cjs` then writes the files to
-   upload to `OUTPUT/snapshot/` (below).
-4. `verify.cjs` checks the sealed tree in headless Chrome. Every request
+   `profile-data.mjs`. The binding is only in `profile-data.mjs`.
+4. `scan.cjs` scans the sealed `prepared.gz` (below, "The state scan").
+   `capture.cjs` then writes the files to upload to `OUTPUT/snapshot/`
+   (below).
+5. `verify.cjs` checks the sealed tree in headless Chrome. Every request
    is answered on 127.0.0.1. The cases are:
    - loopback, hosted path: restores; the digests of the session helper,
      TinyCC, `libtcc1.a` and the seven headers, where they are used, match
@@ -83,7 +88,9 @@ node tools/capture/verify.cjs .work/runtime
 Two capture methods exist. `warm-gcc` is the default: the owner chose it
 on 2026-12-20 while GCC is the default compiler. It also builds and runs
 one throwaway program with GCC before saving, so cc1, as, ld and the
-headers they read are in the guest's page cache. The snapshot is about
+headers they read are in the guest's page cache. That program is the
+`WARM` text in `capture.mjs`, a file of this repository. It is never a
+course file (owner decision). The snapshot is about
 twice the size, and the first GCC build after restore fetches almost no
 disk blocks. `normal` (`CAPTURE_METHOD=normal`, or the `method` input when
 the workflow is run by hand) skips that build. It may become the default
@@ -94,8 +101,57 @@ method.
 whose SHA-256 differs from `tools/supplement/outputs.sha256`. The
 [Snapshot capture](../../.github/workflows/capture.yml) workflow runs
 these steps on a pull request that changes them, on a push to `main`
-that changes them, and by hand. It then runs the carry step below on its
-own upload, and uploads.
+that changes them, and by hand. Its paths are `runtime/`, `tools/base/`,
+`tools/capture/`, `tools/supplement/`, `release/site.json` and the
+workflow, the same as `SOURCE` in `capture.cjs`. It then runs the carry
+step below on its own upload, checks the source links, and uploads.
+
+## The state scan
+
+`scan.cjs` reads the state as `libv86.mjs` writes it: a header, a JSON
+manifest, then records that Zstandard may have compressed. It expands
+the gzip with a 64 MB limit, then every record, checks each record's
+length and CRC-32, and searches the manifest and the expanded records.
+The capture fails if it finds:
+
+- a path or name of the capturing machine: `/home/runner`, the runner's
+  home, temporary and work folders, its host name, this checkout's path,
+  or the value of any variable whose name says token, secret, password or
+  key;
+- `GITHUB_`, `ACTIONS_` or `RUNNER_`, or a whole GitHub token
+  (`ghp_`, `ghs_` and the like, with its 36 characters, or `github_pat_`);
+- `127.0.0.1:`, `localhost:` with the capture server's port, or the
+  hosted address `snowch-labs.github.io`;
+- a URL whose host is loopback, an address or has a port, or a host that
+  is neither in the guest's own files (disk blocks, the kernel expanded
+  from its LZ4 frame, boot archive, firmware, and the supplement tools)
+  nor in the short reviewed list `KNOWN` in `scan.cjs`. The base disk
+  stores many files compressed, so some guest text cannot be found in
+  the block files. A host is added to `KNOWN` only after a person reads
+  its context, which the failed scan prints. Text after `http://` that is
+  not a host name, such as pieces of a compression dictionary in a guest
+  library, is listed as `fragments` and not refused;
+- the marker value of either capture.
+
+The scan proves that none of these byte strings is in the state. Memory
+is saved page by page with zero pages left out, so a string split across
+two pages that are not next to each other is not seen. The report's
+`scan` field lists what was checked and the URL hosts found.
+
+What the host-folder check proves. After the removal, `ls -A /mnt/host`
+prints nothing, and the emulator cannot read any of the names. So the
+names are gone, from the guest and from the emulator's 9p tree. The
+marker shows that the bytes are gone from the emulator's 9p store too:
+the second capture is saved once with the marker file present, and the
+scan must find the marker there; in both kept states it must not. The
+guest never opened the marker file, so this says nothing about guest
+memory. The copies of the tools were read by the guest, and freed guest
+pages may still hold their bytes. Those bytes are the same pinned files
+that are in `/tmp/tiny` and `/tmp/session` anyway.
+
+For a downloaded artifact, `node tools/capture/scan.cjs prepared.gz TREE`
+runs the same scan, with that machine's paths, against the runtime
+version folder `TREE`.
 
 ## Capture once, carry by digest
 
@@ -103,8 +159,12 @@ Two captures of the same tree are not the same bytes. So the snapshot is
 captured once, the licensing review checks those exact bytes, and the
 release carries them by digest. The owner decided this on 2026-12-20.
 
-What a capture run keeps. When every step passes, the run uploads one
-workflow artifact, named `snapshot`, kept 90 days, with exactly two files:
+What a capture run keeps. A run on `main` keeps its artifacts 90 days. A
+pull request run keeps them 1 day: it only checks the method, and a
+shorter life leaves less public. The run first uploads the supplement
+source (below). Only then does it capture, and when every later step
+passes it uploads one workflow artifact, named `snapshot`, with exactly
+two files:
 
 - `prepared.gz`: the snapshot, the same bytes the sealed tree serves.
 - `capture.json`: the capture report. `stage.descriptor` is what
@@ -116,20 +176,39 @@ workflow artifact, named `snapshot`, kept 90 days, with exactly two files:
   tree and of the tree before sealing; the commit the capture ran from,
   whether it was clean, and the git object of `runtime`, `tools/base`,
   `tools/capture`, `tools/supplement` and
-  `.github/workflows/capture.yml`; the run's repository, id, attempt,
-  workflow and URL; the browser, Node and Playwright versions; the pins
-  of the session helper, TinyCC and `libtcc1.a`; and the second
-  capture's size and SHA-256. The second capture is not kept. The rest
-  of the report is the comparison of the two captures.
+  `release/site.json` and `.github/workflows/capture.yml`; the run's
+  repository, id, attempt, workflow, URL and the days its artifacts are
+  kept; the browser, Node and Playwright versions; the pins of the
+  session helper, TinyCC and `libtcc1.a`; the second capture's size and
+  SHA-256; and `sources` (below). The second capture is not kept. The
+  rest of the report is the comparison of the two captures and the scan.
 
-The same run also uploads the supplement's source file as a second
-artifact, `supplement-source`, kept 90 days: `supplement-source.tar` and
-`supplement-README.md`, made by `tools/supplement/source.py` and checked
-against `tools/supplement/source.sha256`. The job summary links the base
-source (the RC.4 `complete-corresponding-source.tar` on shared's release)
-and this repository at the capture commit. So anyone who downloads a
-capture before a release exists can get its source from the same run.
-`digest.sources` in `capture.json` records the same three.
+The source beside the snapshot (decision 39 of the release contract).
+Before it captures, the run uploads the supplement's source file as the
+artifact `supplement-source`, kept as long as the snapshot:
+`supplement-source.tar` and `supplement-README.md`, made by
+`tools/supplement/source.py` and checked against
+`tools/supplement/source.sha256`. If that upload fails, nothing is
+captured. `digest.sources` in `capture.json` then lists:
+
+- `supplement`: that artifact's URL, the tar's size and SHA-256, and the
+  README's name. The README says how to rebuild every tool from the tar
+  alone.
+- `base`: the rc.4 base source asset `complete-corresponding-source.tar`
+  on shared's rc.4 release, which can be downloaded on its own: URL,
+  816,824,320 bytes and its SHA-256. `assemble.py` checks that the copy
+  in the rc.4 bundle and the expanded base gzip both have that SHA-256.
+  `base_release_file` is the same source gzipped, as the runtime release
+  will carry it (`complete-corresponding-source.tar.gz`).
+- `repository`: this repository's tree and archive at the capture commit.
+- `notices` and `licences`: the rc.4 notices and licence texts, on
+  shared's Pages copy of rc.4 and in the rc.4 offline bundle.
+
+In a workflow run the capture fails if any of these is missing, if the
+checkout is not clean, or if the supplement tar differs from its pin.
+After the carry step, the run fetches one byte of every link but the
+artifact (which needs a sign-in) and fails if one does not answer, or if
+a release asset's size differs. The job summary shows the same list.
 
 The job summary shows `digest`. The job log shows the whole report.
 Before it uploads, the run rebuilds the sealed tree from those two files
@@ -154,7 +233,9 @@ What the release workflow must do. Fail closed at each step:
    `.github/workflows/capture.yml` on `main` of this repository, by push
    or by hand. Its commit must be an ancestor of the release commit, and
    no file under `runtime/`, `tools/base/`, `tools/capture/`,
-   `tools/supplement/` or the workflow may have changed since.
+   `tools/supplement/`, `release/site.json` or the workflow may have
+   changed since. That includes `.md` files: the supplement README is
+   inside the pinned supplement source tar.
 3. Find the run's one artifact named `snapshot` by the run id. It must
    not be expired. Download it with this repository's own token. Unpack
    exactly `prepared.gz` and `capture.json`.
@@ -188,7 +269,7 @@ and path. Preflight compares each copy with its source.
 | `tools/capture/capture.mjs` | port | shared `rc6/runtime.mjs` capture, C Foundry `experiments/rc6/bench.cjs` prepare and `install.mjs` |
 | `tools/capture/stage.cjs` | port | shared `rc6/fixture.cjs` and `static.cjs`, C Foundry `experiments/rc6/compiler.cjs` |
 | `tools/capture/package.json` and `package-lock.json` | copy | shared `templates/minimal-lab/tests/` |
-| `tools/capture/carry.cjs` | own | |
+| `tools/capture/carry.cjs`, `scan.cjs` | own | |
 
 Shared files are at commit `e1382c1aeb0f15947f680edb66516131026f79d4`
 under shared's MIT licence. C Foundry files are at commit
@@ -222,8 +303,8 @@ any release. It holds the guest's memory after boot, including TinyCC in
 headers that the test compile read. A `warm-gcc` capture also holds, in
 the guest's page cache, the GCC, binutils and glibc files that the
 throwaway build read. All of these are guest components already, so the
-snapshot's component list does not change. The capture removes its copies from
-the 9p host folder before it saves the state, so the emulator's file
-system holds none of them. Freed guest pages may still hold old bytes.
-Two captures are not byte for byte the same. The capture report says
+snapshot's component list does not change. The capture removes its
+copies from the 9p host folder before it saves the state; "The state
+scan" above says what that proves. Freed guest pages may still hold old
+bytes. Two captures are not byte for byte the same. The capture report says
 what differs.

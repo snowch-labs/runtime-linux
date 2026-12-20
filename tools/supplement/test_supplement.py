@@ -102,6 +102,21 @@ class Pins(unittest.TestCase):
         for name in ('rebuild.sh', 'build.sh'):
             subprocess.run(['bash', '-n', HERE/name], check=True)
 
+    def test_readme_rebuilds_from_the_tar_as_build_does(self):
+        # The README's steps for someone who has only supplement-source.tar use
+        # the image build.sh uses, the same helper library step and the pins.
+        script, readme = (HERE/'build.sh').read_text(), (HERE/'README.md').read_text()
+        image = re.search(r"<<'DOCKER'\n(.*?)\nDOCKER", script, re.S).group(1).splitlines()
+        self.assertEqual(len(image), 2)
+        for line in image:
+            self.assertIn('   ' + line + '\n', readme)
+        for step in ('sha256sum --strict -c SHA256SUMS', '--network none',
+                     'bash scripts/rebuild.sh "$PWD/inputs" "$PWD/out" "$PWD/scripts/session.c"',
+                     'LC_ALL=C SOURCE_DATE_EPOCH=0 make -C lib ../libtcc1.a',
+                     'scripts/outputs.sha256', './cc-static -o tcc tcc.o libtcc.a -lm -lpthread -ldl -s'):
+            self.assertIn(step, readme)
+        self.assertIn('./cc-static -o ../relinked tcc.o libtcc.a -lm -lpthread -ldl -s', (HERE/'rebuild.sh').read_text())
+
 
 def tar_bz2(path, members):
     with tarfile.open(path, 'w:bz2', format=tarfile.GNU_FORMAT) as archive:

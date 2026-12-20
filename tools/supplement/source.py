@@ -4,8 +4,10 @@
 The file holds everything needed to rebuild TinyCC, its helper library and
 the session helper, and to relink TinyCC, and nothing of any course: the
 pinned inputs (with the repacked TinyCC tar, as RC.7 did), the licence and
-copyright texts the build produced, and this folder's scripts. Its own
-SHA256SUMS lists every member. The tar is the same bytes on every run, so
+copyright texts the build produced, and this folder's scripts. The
+README's "Rebuild from this file" and "Relink TinyCC" sections give the
+steps from the tar alone, in the pinned image. Its own SHA256SUMS lists
+every member. The tar is the same bytes on every run, so
 source.sha256 pins it. A change to any file in SCRIPTS changes the tar and
 needs a new pin in the same change.
 

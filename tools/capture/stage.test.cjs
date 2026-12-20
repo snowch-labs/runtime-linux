@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {gzipSync, gunzipSync} = require('node:zlib');
 const stage = require('./stage.cjs');
-const {DEFAULT_METHOD, difference, method, sources} = require('./capture.cjs');
+const {DEFAULT_METHOD, SOURCE, difference, links, method, requireSources, sources} = require('./capture.cjs');
 const {carry} = require('./carry.cjs');
 
 const {sha} = stage;
@@ -276,18 +276,51 @@ test('the capture method is warm-gcc unless normal is asked for', () => {
   assert.throws(() => method({CAPTURE_METHOD: 'hot'}), /Unexpected CAPTURE_METHOD/);
 });
 
-test('the report says where the source of the capture is', (t) => {
+test('the report lists the three sources, the notices and the licence texts', (t) => {
   const pin = fs.readFileSync(path.resolve(__dirname, '../supplement/source.sha256'), 'utf8').split('  ')[0];
-  const file = path.join(temp(t), 'base.json');
-  const base = {name: 'complete-corresponding-source.tar.gz', bytes: 1, sha256: 'b'.repeat(64)};
-  fs.writeFileSync(file, JSON.stringify({version: VERSION, source: base}));
+  const dir = temp(t);
+  const rc4 = {
+    source: {name: 'complete-corresponding-source.tar', url: 'https://example.test/s.tar', bytes: 2, sha256: 'a'.repeat(64)},
+    notices: {page: 'https://example.test/index.html', release: 'https://example.test/rc4'},
+    licences: {page: 'https://example.test/terms.html', bundle: {url: 'https://example.test/b.tar', bytes: 3}},
+  };
+  const gz = {name: 'complete-corresponding-source.tar.gz', bytes: 1, sha256: 'b'.repeat(64)};
+  fs.writeFileSync(path.join(dir, 'base.json'), JSON.stringify({version: VERSION, source: gz, rc4}));
+  fs.writeFileSync(path.join(dir, 'source.json'), JSON.stringify({'supplement-source.tar': {bytes: 9, sha256: pin}}));
+  const env = {CAPTURE_BASE_REPORT: path.join(dir, 'base.json'), CAPTURE_SUPPLEMENT_REPORT: path.join(dir, 'source.json'),
+    CAPTURE_SUPPLEMENT_URL: 'https://github.com/snowch-labs/runtime-linux/actions/runs/1/artifacts/2'};
   const commit = 'c'.repeat(40);
-  assert.deepEqual(sources(commit, {CAPTURE_BASE_REPORT: file, GITHUB_REPOSITORY: 'snowch-labs/runtime-linux'}), {
-    supplement: {artifact: 'supplement-source', file: 'supplement-source.tar', sha256: pin},
-    base,
-    repository: {commit, archive: 'https://github.com/snowch-labs/runtime-linux/archive/' + commit + '.tar.gz'},
+  const list = sources(commit, env);
+  assert.deepEqual(list, {
+    supplement: {artifact: 'supplement-source', file: 'supplement-source.tar', bytes: 9, sha256: pin,
+      readme: 'supplement-README.md', url: env.CAPTURE_SUPPLEMENT_URL},
+    base: rc4.source,
+    base_release_file: gz,
+    // The repository comes from release/site.json, not from the run.
+    repository: {commit, tree: 'https://github.com/snowch-labs/runtime-linux/tree/' + commit,
+      archive: 'https://github.com/snowch-labs/runtime-linux/archive/' + commit + '.tar.gz'},
+    notices: rc4.notices,
+    licences: rc4.licences,
   });
-  assert.deepEqual(sources(null, {}).base, null);
+  assert.equal(requireSources(list), list);
+  assert.deepEqual(links(list), [['https://example.test/s.tar', 2], ['https://example.test/b.tar', 3],
+    [list.repository.tree, null], [list.repository.archive, null], ['https://example.test/index.html', null],
+    ['https://example.test/rc4', null], ['https://example.test/terms.html', null]]);
+  // A workflow run refuses a list with anything missing.
+  for (const [drop, field] of [['CAPTURE_SUPPLEMENT_URL', 'supplement.url'], ['CAPTURE_SUPPLEMENT_REPORT', 'supplement.bytes'],
+    ['CAPTURE_BASE_REPORT', 'base']]) {
+    const partial = sources(commit, {...env, [drop]: undefined});
+    assert.throws(() => requireSources(partial), new RegExp('Source list: ' + field.replace('.', '\\.') + ' is missing'));
+  }
+  assert.throws(() => requireSources(sources(null, env)), /repository is missing/);
+  // A supplement source file that differs from its pin is refused.
+  fs.writeFileSync(path.join(dir, 'source.json'), JSON.stringify({'supplement-source.tar': {bytes: 9, sha256: 'd'.repeat(64)}}));
+  assert.throws(() => sources(commit, env), /differs from its pin/);
+});
+
+test('the capture source includes the address setting', () => {
+  assert.ok(SOURCE.includes('release/site.json'));
+  for (const name of SOURCE) assert.ok(fs.existsSync(path.resolve(__dirname, '../..', name)), name);
 });
 
 test('the toolchain must match the supplement pins', (t) => {
@@ -325,7 +358,7 @@ test('two captures are compared by layout', () => {
 const OWN = {
   runtime: ['runtime.mjs', 'runtime.test.mjs'],
   'tools/capture': ['README.md', 'capture.cjs', 'capture.html', 'carry.cjs', 'capture.mjs', 'capture.test.mjs',
-    'copies.txt', 'serve.cjs', 'stage.cjs', 'stage.test.cjs', 'verify.cjs'],
+    'copies.txt', 'scan.cjs', 'scan.test.cjs', 'serve.cjs', 'stage.cjs', 'stage.test.cjs', 'verify.cjs'],
 };
 
 test('copies.txt lists each copied file once, with a full commit', () => {

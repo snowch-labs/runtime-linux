@@ -10,12 +10,14 @@
 // in tools/supplement/BUILD-LICENSE.txt. Changed from those files: the tool,
 // helper and pin come in as arguments; the helper is never fetched; the
 // TinyCC check is part of the capture; nothing from a course is loaded; the
-// copies in the host folder are removed before the state is saved.
+// copies in the host folder are removed before the state is saved, with a
+// marker file whose bytes capture.cjs then looks for in the state.
 
 const PROGRAM = '#include <stdio.h>\n#include <stdbool.h>\n#include <limits.h>\n' +
   'int main(void){bool b=true;printf("%d %u %.1f\\n",b,UINT_MAX,2.5);return 0;}\n';
 
-// The optional GCC warm-up program. Its output proves it ran.
+// The optional GCC warm-up program. Its output proves it ran. It is this
+// file's own text, never a course file (owner decision of 2026-12-20).
 const WARM = '#include <stdio.h>\nint main(void){int s=0;for(int i=1;i<=10;i++)s+=i;printf("warm %d\\n",s);return 0;}\n';
 
 // Copy TinyCC, its helper library and its headers from the host folder into
@@ -49,12 +51,17 @@ async function digest(bytes) {
 // helper: base64 session helper. helperPin: its SHA-256. warmGcc: build and
 // run one throwaway program with GCC before saving, so cc1, as, ld and the
 // headers they read are in the guest's page cache in the snapshot.
-export async function capture(root, {tool, helper, helperPin, warmGcc = false}) {
+// marker: 48 hex digits, written to the host folder as a file the guest
+// never reads, and removed with the copies. probe: also save the state once
+// while the marker file is there, so capture.cjs can show that a scan finds
+// it (a check of the check, on a capture that is not kept).
+export async function capture(root, {tool, helper, helperPin, warmGcc = false, marker, probe = false}) {
   const directory = new URL(root, location.href);
   if (location.hostname !== '127.0.0.1' || directory.origin !== location.origin)
     throw Error('Capture runs on loopback only');
   if (location.pathname !== '/capture/' || localStorage.length || document.cookie)
     throw Error('Capture requires a clean browser');
+  if (!/^[0-9a-f]{48}$/.test(marker)) throw Error('Unexpected marker');
   const program = Uint8Array.fromBase64(helper);
   if (await digest(program) !== helperPin) throw Error('Session helper mismatch');
   const {bootProfile, machineKey} = await import(new URL('loader.mjs', directory).href);
@@ -86,10 +93,13 @@ export async function capture(root, {tool, helper, helperPin, warmGcc = false}) 
     await vm.create_file('/session', program);
     const s = await guest.run('cp /mnt/host/session /tmp/session && chmod 700 /tmp/session');
     if (s.status || s.expired) throw Error('Helper installation failed');
+    // The marker file. The guest lists the folder but never opens it.
+    await vm.create_file('/marker', new TextEncoder().encode('host-folder marker ' + marker + '\n'));
+    const before = probe ? new Uint8Array(await vm.save_state()).toBase64() : null;
     // Remove the copies in the host folder, so the saved state holds each tool
     // once, where it is used. The host folder must then be empty, in the guest
     // and in the emulator's file system.
-    const names = ['session', ...tool.map(([name]) => name)];
+    const names = ['session', 'marker', ...tool.map(([name]) => name)];
     if (!names.every((name) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(name))) throw Error('Unexpected tool name');
     const c = await guest.run('cd /mnt/host && rm -- ' + names.join(' ') + ' && sync && ls -A /mnt/host');
     if (c.status || c.expired || c.out !== '') throw Error('Host folder cleanup failed: ' + JSON.stringify(c));
@@ -98,7 +108,7 @@ export async function capture(root, {tool, helper, helperPin, warmGcc = false}) 
     await new Promise((done) => setTimeout(done, 150));
     owner.signal.throwIfAborted();
     const bytes = new Uint8Array(await vm.save_state());
-    return {machine: machineKey(), encoded: bytes.toBase64()};
+    return {machine: machineKey(), encoded: bytes.toBase64(), probe: before};
   } finally {
     await vm.destroy();
   }
