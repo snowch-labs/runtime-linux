@@ -5,19 +5,58 @@
 //
 // Usage: node capture.cjs BASE SUPPLEMENT OUTPUT
 //   BASE        the version folder assemble.py wrote, site/<version>
-//   SUPPLEMENT  the tools folder build.sh wrote, with session and src/tcc
-//   OUTPUT      a new folder. The tree goes to OUTPUT/runtime-linux/<version>/.
+//   SUPPLEMENT  the tools folder build.sh wrote, with session, src/tcc,
+//               src/libtcc1.a and src/include
+//   OUTPUT      a new folder. The tree goes to OUTPUT/runtime-linux/<version>/,
+//               and the files to upload, prepared.gz and this report as
+//               capture.json, go to OUTPUT/snapshot/.
 // Set CHROMIUM to the browser to use. Prints a JSON report.
 //
+// The second capture is only compared with the first. It is not kept.
+//
 // The capture runs at http://127.0.0.1:<port>/runtime-linux/<version>/, the
-// same path as the hosted folder. Nothing in the guest's memory names a URL.
+// same path as the hosted folder (release/site.json). Nothing in the guest's memory names a URL.
 // The binding to https://snowch-labs.github.io/runtime-linux/<version>/ is
 // written into profile-data.mjs afterwards, by stage().
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
 const {serve} = require('./serve.cjs');
 const stage = require('./stage.cjs');
+
+const ROOT = path.resolve(__dirname, '../..');
+// The files the snapshot's source includes from this repository.
+const SOURCE = ['runtime', 'tools/base', 'tools/capture', 'tools/supplement', '.github/workflows/capture.yml'];
+
+// The commit the capture ran from, and the git object of each source folder,
+// so a release can check that it carries the snapshot with the same files.
+function source() {
+  const git = (...args) => execFileSync('git', ['-C', ROOT, ...args], {encoding: 'utf8'}).trim();
+  try {
+    return {commit: git('rev-parse', 'HEAD'), clean: git('status', '--porcelain') === '',
+      objects: Object.fromEntries(SOURCE.map((name) => [name, git('rev-parse', 'HEAD:' + name)]))};
+  } catch {
+    return null;
+  }
+}
+
+// The workflow run, when there is one.
+function run() {
+  const env = process.env;
+  if (!env.GITHUB_RUN_ID) return null;
+  return {repository: env.GITHUB_REPOSITORY, id: Number(env.GITHUB_RUN_ID),
+    attempt: Number(env.GITHUB_RUN_ATTEMPT), workflow: env.GITHUB_WORKFLOW_REF, event: env.GITHUB_EVENT_NAME,
+    url: env.GITHUB_SERVER_URL + '/' + env.GITHUB_REPOSITORY + '/actions/runs/' + env.GITHUB_RUN_ID};
+}
+
+function playwrightVersion() {
+  try {
+    return require('playwright/package.json').version;
+  } catch {
+    return null;
+  }
+}
 
 // Read the v86 state layout: a 32-byte header, a JSON block, then buffers and
 // packed memory. Field names follow libv86.mjs save_state.
@@ -78,8 +117,8 @@ async function captureOnce(port, version, toolchain) {
     const started = Date.now();
     const result = await page.evaluate(async (args) => {
       const {capture} = await import('/capture/capture.mjs');
-      return capture('/runtime-linux/' + args.version + '/', args);
-    }, {version, tool: toolchain.tool, helper: toolchain.helper.toString('base64'),
+      return capture(args.folder, args);
+    }, {folder: stage.folderPath(version), tool: toolchain.tool, helper: toolchain.helper.toString('base64'),
       helperPin: stage.sha(toolchain.helper)});
     assert.deepEqual(errors, []);
     assert.deepEqual(outside, [], 'Request off loopback');
@@ -95,7 +134,8 @@ async function main([base, supplement, output]) {
   const version = path.basename(path.resolve(base));
   stage.hostedDirectory(version);
   assert.ok(!fs.existsSync(output), 'Output exists: ' + output);
-  const tree = path.join(output, 'runtime-linux', version);
+  const baseSums = stage.sha(fs.readFileSync(path.join(base, 'SHA256SUMS')));
+  const tree = stage.treePath(output, version);
   fs.mkdirSync(path.dirname(tree), {recursive: true});
   fs.cpSync(base, tree, {recursive: true, errorOnExist: true, force: false});
   const report = {version, overlay: stage.overlay(tree, version)};
@@ -104,7 +144,7 @@ async function main([base, supplement, output]) {
     ['/capture/', fs.readFileSync(path.join(__dirname, 'capture.html'))],
     ['/capture/capture.mjs', fs.readFileSync(path.join(__dirname, 'capture.mjs'))],
   ]);
-  const server = await serve({tree, prefixes: ['/runtime-linux/' + version + '/'], pages});
+  const server = await serve({tree, prefixes: [stage.folderPath(version)], pages});
   const captures = [];
   try {
     // Two independent captures from the same tree, each in a new browser.
@@ -123,6 +163,24 @@ async function main([base, supplement, output]) {
   report.tree = {files: stage.listFiles(tree).length,
     bytes: stage.listFiles(tree).reduce((n, f) => n + fs.statSync(path.join(tree, f)).size, 0)};
   stage.verifyTree(tree);
+  // What identifies this snapshot and how it was made. The workflow uploads
+  // this report beside prepared.gz.
+  const pin = stage.pins();
+  report.digest = {
+    artifact: stage.ARTIFACT,
+    [stage.STATE]: {bytes: sealed[0].spec.bytes, sha256: sealed[0].spec.sha256},
+    expanded: {bytes: sealed[0].spec.raw, sha256: report.captures[0].raw_sha256},
+    tree: stage.describeTree(tree),
+    base: {SHA256SUMS: baseSums},
+    overlay: {SHA256SUMS: report.overlay.SHA256SUMS},
+    source: source(),
+    run: run(),
+    tools: {browser: captures[0].browser, node: process.version, playwright: playwrightVersion()},
+    supplement: Object.fromEntries(['session', 'src/tcc', 'src/libtcc1.a'].map((name) => [name, pin.get(name)])),
+    second_capture: {bytes: report.captures[1].gzip, sha256: report.captures[1].gzip_sha256,
+      same: report.reproducible.same, kept: false},
+  };
+  stage.writeArtifact(tree, path.join(output, stage.ARTIFACT), report);
   console.log(JSON.stringify(report, null, 1));
 }
 

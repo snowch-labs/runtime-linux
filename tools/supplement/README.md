@@ -57,8 +57,6 @@ compiler.
 
 ## Licences
 
-TinyCC is LGPL-2.1. musl is MIT. The session helper is MIT.
-
 TinyCC's headers fall under Debian's `Files: *` stanza, LGPL-2.1+,
 except `include/varargs.h`, which is public domain. In `libtcc1.a`,
 `libtcc1.o` is built from `lib/libtcc1.c`, which Debian lists as GPL-2+.
@@ -69,7 +67,9 @@ combinations with other programs, and to distribute those combinations
 without any restriction coming from the use of this file." The other
 members come from files without a licence header, under `Files: *`,
 LGPL-2.1+. A program that TinyCC links with `libtcc1.a` gets copies of
-these members. The licensing review must confirm this reading. The Debian
+these members. The licensing review must confirm this reading.
+
+TinyCC is LGPL-2.1. musl is MIT. The session helper is MIT. The Debian
 copyright file for TinyCC, musl's COPYRIGHT and the GPL-2, LGPL-2 and
 LGPL-2.1 texts come out of the build and are pinned in `outputs.sha256`.
 They must ship with any release that carries these tools. `repack.py`

@@ -102,7 +102,17 @@ to the base tree, captures the snapshot in headless Chrome on 127.0.0.1,
 binds it to `https://snowch-labs.github.io/runtime-linux/<version>/` and
 checks it. See its [README](tools/capture/README.md). The
 [Snapshot capture](.github/workflows/capture.yml) workflow runs the real
-thing on a pull request that changes these files, or by hand. It is not a
-required check, and it uploads and publishes nothing. A snapshot is a new
-binary. Never commit one, and never release one without its own
-licensing review.
+thing on a pull request or a push to `main` that changes these files, or
+by hand. It is not a required check. It publishes nothing.
+
+Capture once, carry by digest. Each passed capture run uploads one
+workflow artifact, `snapshot`, kept 90 days: `prepared.gz` and the
+capture report `capture.json`, with the snapshot's SHA-256, size,
+commit, sealed tree digest and tool versions. Only a run on `main` can
+ship. The licensing review checks that run's bytes, and a pull request
+pins the run id, SHA-256 and size in `release/manifest.json`. The
+release workflow finds the artifact by that run id, checks it against
+the pin, fails closed on any difference, and seals it with
+`tools/capture/carry.cjs`. It never captures. A snapshot is a new
+binary, and so is every recapture. Never commit one, and never release
+one without its own licensing review.

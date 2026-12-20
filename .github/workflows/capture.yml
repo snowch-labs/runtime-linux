@@ -1,11 +1,29 @@
 name: Snapshot capture
 # Assembles the base tree, rebuilds the supplement, adds the runtime modules,
 # captures the snapshot twice in headless Chrome on 127.0.0.1, seals the first
-# capture and checks the sealed tree in the browser. Reports sizes, digests and
-# whether the two captures are the same. It uploads, publishes and deploys
-# nothing. It is not a required check.
+# capture and checks the sealed tree in the browser. It then rebuilds the
+# sealed tree from the files it is about to upload, as a release would.
+#
+# Capture once, carry by digest: the run uploads prepared.gz and the capture
+# report capture.json as one workflow artifact named "snapshot", kept 90
+# days. The licensing review checks those bytes. The release workflow finds
+# the artifact by the run id pinned in release/manifest.json and accepts it
+# only from a passed run on main, with the reviewed SHA-256 and size
+# (tools/capture/README.md). The second capture is only compared with the
+# first and is not uploaded. Every run makes a new binary: only the reviewed
+# run's artifact may be released. It publishes and deploys nothing. It is not
+# a required check.
 on:
   workflow_dispatch:
+  # A run on main makes the snapshot a release can carry.
+  push:
+    branches: [main]
+    paths:
+      - runtime/**
+      - tools/base/**
+      - tools/capture/**
+      - tools/supplement/**
+      - .github/workflows/capture.yml
   pull_request:
     paths:
       - runtime/**
@@ -19,7 +37,8 @@ permissions:
 
 concurrency:
   group: capture-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request replaces its run. A run on main is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   capture:
@@ -28,6 +47,9 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          # The pull request's head commit itself, not a merge commit, so the
+          # digest file names a commit of this repository's history.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -56,6 +78,24 @@ jobs:
           set -euo pipefail
           export CHROMIUM="$(command -v google-chrome)"
           node tools/capture/verify.cjs "$RUNNER_TEMP/runtime" | tee "$RUNNER_TEMP/verify.jsonl"
+      - name: Rebuild the sealed tree from the files to upload, as a release would
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/runtime/snapshot"
+          version=$(ls "$RUNNER_TEMP/base/site")
+          expected=$(node -e 'console.log(require(process.argv[1]).stage.descriptor.sha256)' "$artifact/capture.json")
+          node tools/capture/carry.cjs "$RUNNER_TEMP/base/site/$version" "$artifact" "$RUNNER_TEMP/carried" "$expected" \
+            | tee "$RUNNER_TEMP/carry.json"
+          cmp "$RUNNER_TEMP/runtime/runtime-linux/$version/SHA256SUMS" "$RUNNER_TEMP/carried/runtime-linux/$version/SHA256SUMS"
+          rm -rf -- "$RUNNER_TEMP/carried"
+      - name: Upload the snapshot for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot
+          path: ${{ runner.temp }}/runtime/snapshot/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
       - name: Report
         if: always()
         run: |
@@ -67,7 +107,15 @@ jobs:
             echo "Node $(node --version)"
             (cd "$RUNNER_TEMP/runtime/runtime-linux"/* && sha256sum prepared.gz SHA256SUMS && wc -c prepared.gz) || true
             echo '```'
-            for name in base.json capture.json verify.jsonl; do
+            if [ -f "$RUNNER_TEMP/runtime/snapshot/capture.json" ]; then
+              echo '### Artifact "snapshot": the digest'
+              echo 'Uploaded only if every step passed, with prepared.gz and capture.json.'
+              echo '```json'
+              node -e 'console.log(JSON.stringify(require(process.argv[1]).digest, null, 1))' \
+                "$RUNNER_TEMP/runtime/snapshot/capture.json"
+              echo '```'
+            fi
+            for name in base.json capture.json verify.jsonl carry.json; do
               if [ -f "$RUNNER_TEMP/$name" ]; then
                 echo "### $name"
                 echo '```json'

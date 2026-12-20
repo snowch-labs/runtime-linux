@@ -34,20 +34,50 @@ const MODULES = ['loader.mjs', 'runtime.mjs', 'session.mjs', 'ping.mjs', 'guest.
 // The two modules a page imports start with the directions.
 const DIRECTED = new Set(['loader.mjs', 'runtime.mjs']);
 const STATE = 'prepared.gz';
+// What the capture workflow uploads, as one artifact named ARTIFACT: the
+// snapshot and the capture report. See README.md, "Capture once, carry by digest".
+const ARTIFACT = 'snapshot';
+const REPORT = 'capture.json';
+const ARTIFACT_FILES = [REPORT, STATE];
 const MAX_BODY = 32 * 1024 ** 2;
 const MAX_RAW = 64 * 1024 ** 2;
 
+// The runtime's address, one setting (section 3 of the runtime release
+// contract, "The runtime's address"). The release tools read the same file.
+function site(file = path.join(ROOT, 'release/site.json')) {
+  const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(Object.keys(s).sort(), ['folder', 'origin', 'report', 'repository', 'runtime'], 'Unexpected site.json fields');
+  assert.match(s.runtime, /^[a-z][a-z0-9-]*$/, 'Unexpected runtime');
+  assert.match(s.repository, /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, 'Unexpected repository');
+  assert.match(s.origin, /^https:\/\/[a-z0-9.-]+\/$/, 'The origin must be https://<host>/');
+  assert.match(s.folder, /^(?:|(?:[a-z0-9][a-z0-9._-]*\/)+)$/, 'The folder must be empty or end with /');
+  return s;
+}
+
 function hostedDirectory(version) {
   assert.match(version, VERSION, 'Unexpected version');
-  return 'https://snowch-labs.github.io/runtime-linux/' + version + '/';
+  const s = site();
+  return s.origin + s.folder + version + '/';
+}
+
+// The URL path of a version folder on its host, and where the tools put the
+// tree under an output folder: the same path.
+function folderPath(version) {
+  assert.match(version, VERSION, 'Unexpected version');
+  return '/' + site().folder + version + '/';
+}
+
+function treePath(output, version) {
+  return path.join(output, ...folderPath(version).split('/').filter(Boolean));
 }
 
 // Section 2, "Directions for third parties".
 function directions(version) {
-  hostedDirectory(version);
-  return '// runtime-linux ' + version + '\n' +
-    '// Notices and source: https://snowch-labs.github.io/runtime-linux/' + version + '/index.html\n' +
-    '// Release page: https://github.com/snowch-labs/runtime-linux/releases/tag/runtime-linux-' +
+  const hosted = hostedDirectory(version);
+  const s = site();
+  return '// ' + s.runtime + ' ' + version + '\n' +
+    '// Notices and source: ' + hosted + 'index.html\n' +
+    '// Release page: https://github.com/' + s.repository + '/releases/tag/' + s.runtime + '-' +
     version + '\n';
 }
 
@@ -234,11 +264,13 @@ function seal({machine, encoded}, helper) {
 }
 
 // Bind a sealed capture to the hosted folder of this version and add it to the tree.
+// helper is the session helper's bytes, or its SHA-256 when a carried snapshot
+// is staged without rebuilding the supplement.
 function stage(dir, version, sealed, helper) {
   const {spec, body} = sealed;
   verifyTree(dir);
   assert.equal(spec.machine, machineKey(dir), 'Capture is for another machine');
-  assert.equal(spec.helper, sha(helper), 'Capture used another helper');
+  assert.equal(spec.helper, typeof helper === 'string' ? helper : sha(helper), 'Capture used another helper');
   assert.equal(body.length, spec.bytes);
   assert.ok(body.length > 0 && body.length <= MAX_BODY, 'Snapshot size');
   assert.equal(sha(body), spec.sha256);
@@ -258,7 +290,39 @@ function stage(dir, version, sealed, helper) {
   return {hosted, descriptor, disks, SHA256SUMS: writeSums(dir)};
 }
 
+// Files, bytes and SHA256SUMS digest of a tree.
+function describeTree(tree) {
+  const files = listFiles(tree);
+  return {files: files.length, bytes: files.reduce((n, f) => n + fs.statSync(path.join(tree, f)).size, 0),
+    SHA256SUMS: sha(fs.readFileSync(path.join(tree, 'SHA256SUMS')))};
+}
+
+// Write the artifact folder: the sealed tree's prepared.gz and the capture report.
+function writeArtifact(tree, folder, report) {
+  verifyTree(tree);
+  const body = fs.readFileSync(path.join(tree, STATE));
+  const spec = report.stage.descriptor;
+  assert.deepEqual([spec.sha256, spec.bytes], [sha(body), body.length], 'Report names another snapshot');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, STATE), body, {flag: 'wx'});
+  fs.writeFileSync(path.join(folder, REPORT), JSON.stringify(report, null, 1) + '\n', {flag: 'wx'});
+}
+
+// Read an artifact folder. Fail unless it holds exactly the two files and its
+// snapshot has the reviewed SHA-256, and the report names that snapshot.
+function readArtifact(folder, expected) {
+  assert.match(String(expected), /^[0-9a-f]{64}$/, 'Expected a SHA-256');
+  assert.deepEqual(fs.readdirSync(folder).sort(), [...ARTIFACT_FILES].sort(), 'Unexpected artifact files');
+  const body = fs.readFileSync(path.join(folder, STATE));
+  assert.equal(sha(body), expected, 'Snapshot is not the reviewed one');
+  const report = JSON.parse(fs.readFileSync(path.join(folder, REPORT), 'utf8'));
+  const spec = report?.stage?.descriptor;
+  assert.ok(spec && spec.sha256 === expected && spec.bytes === body.length, 'Report does not name the snapshot');
+  return {body, report};
+}
+
 module.exports = {
-  MODULES, STATE, auditDisks, byParts, complete, directions, hostedDirectory, listFiles,
-  machineKey, overlay, pins, readSums, seal, sha, stage, toolchain, verifyTree, writeSums,
+  ARTIFACT, ARTIFACT_FILES, MODULES, REPORT, STATE, auditDisks, byParts, complete, describeTree, directions,
+  folderPath, hostedDirectory, listFiles, machineKey, overlay, pins, readArtifact, readSums, seal, sha,
+  site, stage, toolchain, treePath, verifyTree, writeArtifact, writeSums,
 };

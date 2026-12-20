@@ -21,7 +21,7 @@ const {chromium} = require('playwright');
 const {serve} = require('./serve.cjs');
 const stage = require('./stage.cjs');
 
-const HOST = 'snowch-labs.github.io';
+const HOST = new URL(stage.site().origin).hostname;
 const BLANK = Buffer.from('<!doctype html><meta charset="utf-8"><title>runtime-linux check</title>');
 // A program that needs TinyCC's helper library: a user variadic function
 // (__va_arg), unsigned long long to and from double (__floatundidf,
@@ -130,13 +130,14 @@ async function check(browser, {name, origin, folder, server, expect}) {
 
 async function main([output]) {
   assert.ok(output, 'Usage: verify.cjs OUTPUT');
-  const [version, ...more] = fs.readdirSync(path.join(output, 'runtime-linux'));
+  const parent = path.dirname(stage.treePath(output, 'v0.0.0'));
+  const [version, ...more] = fs.readdirSync(parent).filter((name) => name !== 'snapshot');
   assert.equal(more.length, 0, 'Expected one version');
-  const tree = path.join(output, 'runtime-linux', version);
+  const tree = stage.treePath(output, version);
   const before = stage.verifyTree(tree);
   assert.ok(before.has(stage.STATE), 'Tree has no snapshot');
-  const canonical = '/runtime-linux/' + version + '/';
-  const moved = '/runtime-linux/moved/';
+  const canonical = stage.folderPath(version);
+  const moved = canonical.replace(/[^/]+\/$/, 'moved/');
   const pages = new Map([['/check/', BLANK]]);
   const prefixes = [canonical, moved];
   const local = await serve({tree, prefixes, pages});

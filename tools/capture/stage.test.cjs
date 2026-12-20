@@ -8,6 +8,7 @@ const path = require('node:path');
 const {gzipSync, gunzipSync} = require('node:zlib');
 const stage = require('./stage.cjs');
 const {difference} = require('./capture.cjs');
+const {carry} = require('./carry.cjs');
 
 const {sha} = stage;
 const VERSION = 'v0.2.0-rc.1';
@@ -183,6 +184,90 @@ test('stage refuses a capture for another machine, helper or size', async (t) =>
   });
 });
 
+// Capture once: seal a fixture capture and write the artifact folder, with a
+// report shaped as capture.cjs writes it.
+function captured(t) {
+  const {dir, pin} = base(t);
+  const overlay = stage.overlay(dir, VERSION, RUNTIME, pin);
+  const helper = Buffer.from('helper');
+  const image = sealed(dir, helper);
+  const report = {version: VERSION, overlay, stage: stage.stage(dir, VERSION, image, helper)};
+  report.digest = {artifact: stage.ARTIFACT, tree: stage.describeTree(dir), source: {commit: 'c'.repeat(40)}};
+  const folder = path.join(temp(t), 'snapshot');
+  stage.writeArtifact(dir, folder, report);
+  return {dir, folder, report, expected: image.spec.sha256, helper: sha(helper)};
+}
+
+test('the address comes from release/site.json', (t) => {
+  assert.deepEqual(stage.site(), {runtime: 'runtime-linux', repository: 'snowch-labs/runtime-linux',
+    origin: 'https://snowch-labs.github.io/', folder: 'runtime-linux/',
+    report: stage.site().report});
+  assert.equal(stage.folderPath(VERSION), '/runtime-linux/v0.2.0-rc.1/');
+  assert.equal(stage.treePath('/out', VERSION), path.join('/out', 'runtime-linux', VERSION));
+  const file = path.join(temp(t), 'site.json');
+  for (const bad of [{}, {...stage.site(), origin: 'http://x/'}, {...stage.site(), folder: 'a'},
+    {...stage.site(), extra: 1}]) {
+    fs.writeFileSync(file, JSON.stringify(bad));
+    assert.throws(() => stage.site(file));
+  }
+});
+
+test('the artifact holds exactly the snapshot and the capture report', (t) => {
+  const {dir, folder, report, expected} = captured(t);
+  assert.equal(stage.ARTIFACT, 'snapshot');
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['capture.json', 'prepared.gz']);
+  assert.ok(fs.readFileSync(path.join(folder, 'prepared.gz')).equals(fs.readFileSync(path.join(dir, 'prepared.gz'))));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, 'capture.json'))), report);
+  assert.equal(report.stage.descriptor.sha256, expected);
+  assert.equal(report.digest.tree.SHA256SUMS, sha(fs.readFileSync(path.join(dir, 'SHA256SUMS'))));
+  assert.equal(report.digest.tree.files, stage.listFiles(dir).length);
+  const other = {...report, stage: {...report.stage, descriptor: {...report.stage.descriptor, bytes: 1}}};
+  assert.throws(() => stage.writeArtifact(dir, path.join(temp(t), 'x'), other), /another snapshot/);
+});
+
+test('a carried snapshot gives the same sealed tree without capturing again', (t) => {
+  const {dir, folder, report, expected, helper} = captured(t);
+  const fresh = base(t);
+  const output = path.join(temp(t), 'out');
+  const result = carry(fresh.dir, folder, output, expected, {source: RUNTIME, pin: fresh.pin, helper});
+  assert.equal(result.SHA256SUMS, report.stage.SHA256SUMS);
+  assert.equal(result.captured_at, 'c'.repeat(40));
+  assert.deepEqual(stage.verifyTree(stage.treePath(output, VERSION)), stage.verifyTree(dir));
+});
+
+test('carrying fails closed', async (t) => {
+  const attempt = (t, change, expectedError, {expected: other, helper: otherHelper} = {}) => {
+    const {folder, expected, helper} = captured(t);
+    change(folder);
+    const fresh = base(t);
+    assert.throws(() => carry(fresh.dir, folder, path.join(temp(t), 'out'), other ?? expected,
+      {source: RUNTIME, pin: fresh.pin, helper: otherHelper ?? helper}), expectedError);
+  };
+  const edit = (folder, f) => {
+    const file = path.join(folder, 'capture.json');
+    const report = JSON.parse(fs.readFileSync(file));
+    f(report);
+    fs.writeFileSync(file, JSON.stringify(report));
+  };
+  await t.test('another reviewed digest', (t) => attempt(t, () => {}, /not the reviewed one/, {expected: '0'.repeat(64)}));
+  await t.test('not a digest', (t) => attempt(t, () => {}, /Expected a SHA-256/, {expected: 'latest'}));
+  await t.test('a changed snapshot', (t) => attempt(t, (folder) =>
+    fs.appendFileSync(path.join(folder, 'prepared.gz'), 'x'), /not the reviewed one/));
+  await t.test('an extra file', (t) => attempt(t, (folder) =>
+    fs.writeFileSync(path.join(folder, 'extra'), 'x'), /Unexpected artifact files/));
+  await t.test('a missing report', (t) => attempt(t, (folder) =>
+    fs.rmSync(path.join(folder, 'capture.json')), /Unexpected artifact files/));
+  await t.test('a report for another snapshot', (t) => attempt(t, (folder) =>
+    edit(folder, (r) => { r.stage.descriptor.sha256 = '0'.repeat(64); }), /does not name the snapshot/));
+  await t.test('another version', (t) => attempt(t, (folder) =>
+    edit(folder, (r) => { r.version = 'v0.2.0-rc.2'; }), /another version/));
+  await t.test('other runtime files', (t) => attempt(t, (folder) =>
+    edit(folder, (r) => { r.overlay.SHA256SUMS = '0'.repeat(64); }), /Runtime tree differs/));
+  await t.test('another helper', (t) => attempt(t, () => {}, /Descriptor differs/, {helper: sha('other')}));
+  await t.test('another sealed tree', (t) => attempt(t, (folder) =>
+    edit(folder, (r) => { r.stage.SHA256SUMS = '0'.repeat(64); }), /Sealed tree differs/));
+});
+
 test('the toolchain must match the supplement pins', (t) => {
   const dir = temp(t);
   fs.mkdirSync(path.join(dir, 'src'));
@@ -217,7 +302,7 @@ test('two captures are compared by layout', () => {
 // copies.txt lists every copy here and in runtime/. Everything else is our own.
 const OWN = {
   runtime: ['runtime.mjs', 'runtime.test.mjs'],
-  'tools/capture': ['README.md', 'capture.cjs', 'capture.html', 'capture.mjs', 'capture.test.mjs',
+  'tools/capture': ['README.md', 'capture.cjs', 'capture.html', 'carry.cjs', 'capture.mjs', 'capture.test.mjs',
     'copies.txt', 'serve.cjs', 'stage.cjs', 'stage.test.cjs', 'verify.cjs'],
 };
 
