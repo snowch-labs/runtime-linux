@@ -80,6 +80,15 @@ node tools/capture/capture.cjs .work/base/site/v0.2.0-rc.1 .work/supplement/tool
 node tools/capture/verify.cjs .work/runtime
 ```
 
+Two capture methods exist. `normal`, the default, is as above.
+`warm-gcc` (`CAPTURE_METHOD=warm-gcc`, or the `method` input when the
+workflow is run by hand) also builds and runs one throwaway program with
+GCC before saving, so cc1, as, ld and the headers they read are in the
+guest's page cache. The snapshot is then about twice the size and the
+first GCC build after restore fetches almost no disk blocks. The report
+and its digest name the method. The owner chooses the method for the
+reviewed capture.
+
 `capture.cjs` refuses a session helper, TinyCC, `libtcc1.a` or header
 whose SHA-256 differs from `tools/supplement/outputs.sha256`. The
 [Snapshot capture](../../.github/workflows/capture.yml) workflow runs
