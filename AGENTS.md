@@ -65,9 +65,25 @@ set -eu
 git diff --cached --check
 python3 -B tools/checks/source_check.py
 python3 -B -m unittest discover -s tools/checks
+python3 -B -m unittest discover -s tools/base
+python3 -B -m unittest discover -s tools/supplement
 python3 -B tools/checks/release_state.py
 ```
 
 `tools/checks/source_check.py` and its test are copies of shared's
 `platform/distribution` files at the commit in `checks.yml`. CI compares
-them. Change them on shared first, then move the pin.
+them. Change them on shared first, then move the pin. The same holds for
+the files listed in `tools/supplement/copies.txt`, which CI compares with
+their sources at the commits listed there.
+
+## Base assembly
+
+`tools/base/assemble.py` builds the runtime's base tree and base source
+from the RC.4 offline bundle and the RC.7 paired source, checked against
+the sizes and SHA-256 pinned in that file. `tools/supplement/build.sh`
+rebuilds TinyCC and the session helper in Docker. Together they download
+about 2 GB, so the unit tests use small fixtures instead. The
+[Base assembly](.github/workflows/base-assembly.yml) workflow runs the
+real downloads on a pull request that changes these tools, or by hand. It
+is not a required check, and it uploads and publishes nothing. Never
+change a pin to match a new download. A different download is a failure.

@@ -31,5 +31,17 @@ jobs:
           done
       - name: Test the checks
         run: python3 -B -m unittest discover -s tools/checks -v
+      - name: Test the base assembly and the supplement with small fixtures
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s tools/base -v
+          python3 -B -m unittest discover -s tools/supplement -v
+      - name: Compare the copied supplement files with their sources, read anonymously at pinned commits
+        run: |
+          set -euo pipefail
+          grep -v '^#' tools/supplement/copies.txt | while read -r repo commit path here; do
+            curl -q --proto '=https' -fsS --retry 3 --max-time 60 \
+              "https://raw.githubusercontent.com/$repo/$commit/$path" | cmp - "$here"
+          done
       - name: Check the release state files
         run: python3 -B tools/checks/release_state.py
