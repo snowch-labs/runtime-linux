@@ -1,0 +1,12 @@
+# Files in this folder copied byte for byte from public repositories.
+# CI reads each source anonymously at the commit given and compares.
+# Columns: repository, commit, path there, path here.
+# The C Foundry files are unchanged since its RC.7 revision 5b98be0. The
+# shared file is unchanged since its RC.7 revision 8a191f0. The RC.7
+# source supplement carries the same bytes.
+snowch-labs/c-foundry 2110b8bd6f11dcc908d5addafe097e6617525578 experiments/rc6/static/rebuild.sh tools/supplement/rebuild.sh
+snowch-labs/c-foundry 2110b8bd6f11dcc908d5addafe097e6617525578 experiments/rc6/static/repack.py tools/supplement/repack.py
+snowch-labs/c-foundry 2110b8bd6f11dcc908d5addafe097e6617525578 experiments/rc6/static/inputs.sha256 tools/supplement/inputs.sha256
+snowch-labs/c-foundry 2110b8bd6f11dcc908d5addafe097e6617525578 experiments/rc6/static/repacked.sha256 tools/supplement/repacked.sha256
+snowch-labs/c-foundry 2110b8bd6f11dcc908d5addafe097e6617525578 experiments/rc6/static/BUILD-LICENSE.txt tools/supplement/BUILD-LICENSE.txt
+snowch-labs/course-and-lab-shared e1382c1aeb0f15947f680edb66516131026f79d4 platform/experiments/rc5-profile/session.c tools/supplement/session.c
