@@ -1,0 +1,21 @@
+{
+  "about": "Each licence identifier a component names, mapped to its text in the version folder. tools/release/inventory.py fails on an identifier missing here or a text missing from the tree. Texts are the ones the RC.4 tree already ships, so their earlier review still applies. Where no standalone text exists, the identifier maps to the package notice that holds it.",
+  "texts": {
+    "0BSD": "notices/toybox",
+    "Apache-2.0": "licences/common-licenses/Apache-2.0",
+    "BSD-2-Clause": "licences/emulator/rust/licenses/BSD-2-Clause.txt",
+    "BSD-3-Clause": "licences/common-licenses/BSD",
+    "BSD-4-Clause": "licences/c-dev/notices/libsasl2-2",
+    "GCC-exception-3.1": "licences/emulator/rust/licenses/GCC-exception-3.1.txt",
+    "GPL-2.0-only": "licences/common-licenses/GPL-2",
+    "GPL-2.0-or-later": "licences/common-licenses/GPL-2",
+    "GPL-3.0-or-later": "licences/common-licenses/GPL-3",
+    "LGPL-2.0-or-later": "licences/common-licenses/LGPL-2",
+    "LGPL-2.1-or-later": "licences/common-licenses/LGPL-2.1",
+    "LGPL-3.0-or-later": "licences/common-licenses/LGPL-3",
+    "LLVM-exception": "licences/emulator/rust/licenses/LLVM-exception.txt",
+    "MIT": "LICENSE",
+    "Python-2.0": "licences/c-dev/notices/libpython3.11",
+    "Sleepycat": "licences/c-dev/notices/libdb5.3"
+  }
+}

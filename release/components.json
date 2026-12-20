@@ -1,0 +1,131 @@
+{
+  "about": "What each served file is, its licences, its notice files and its source files on the release. tools/release/inventory.py reads this with licences.json and the built tree. A starting list for the licensing review, which confirms it. Paths are relative to the version folder. * matches within one folder, ** across folders.",
+  "notices": [
+    "index.html",
+    "terms.html",
+    "terms.sha256",
+    "SHA256SUMS",
+    "LICENSE",
+    "NOTICE.txt",
+    "BUILD.txt",
+    "INIT-NOTICES.txt",
+    "SETUP-NOTICES.txt",
+    "packages.json",
+    "libraries.json",
+    "obligations.json",
+    "common-licenses/*",
+    "licences/**",
+    "notices/**"
+  ],
+  "sources": {
+    "complete-corresponding-source.tar.gz": {
+      "title": "Base source: kernel, guest packages, init, emulator, firmware and the RC.4 build",
+      "carried": {
+        "from": "course-and-lab-shared v0.1.0-rc.7, the shared row of its paired source",
+        "size": 790303732,
+        "sha256": "ad14eda8be42ba91b8c35626e9b8aba6dd160884ef2262201fd6e680023a7613"
+      }
+    },
+    "supplement-source.tar": {
+      "title": "Supplement source: TinyCC, musl and the session helper, with build and relinking scripts",
+      "requires": "complete-corresponding-source.tar.gz"
+    },
+    "supplement-README.md": {
+      "title": "Supplement build and relinking instructions",
+      "requires": "complete-corresponding-source.tar.gz"
+    },
+    "runtime-linux-source.tar.gz": {
+      "title": "This repository at the release commit: runtime modules, capture scripts and their configuration, release tools"
+    }
+  },
+  "components": [
+    {
+      "name": "linux",
+      "title": "Linux kernel 6.1.195 (Debian 6.1.195-1) with one project patch",
+      "statement": "Built from the Debian source package with the project's virtio-split.patch and io_uring disabled. The patch, kernel_update.py and the final configuration are in the base source.",
+      "licences": ["GPL-2.0-only"],
+      "files": ["linux.bin"],
+      "notices": ["licences/notices/linux-image-6.1.0-59-amd64", "NOTICE.txt"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "init",
+      "title": "Init, setup and supervisor in the boot archive, linked with musl 1.2.3",
+      "licences": ["MIT"],
+      "files": ["boot.cpio"],
+      "notices": ["INIT-NOTICES.txt", "SETUP-NOTICES.txt", "LICENSE", "licences/notices/tini"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "guest-base",
+      "title": "Base guest disk: Debian 12 packages, including glibc, Bash, coreutils, kmod and OpenSSH",
+      "statement": "glibc and the other LGPL libraries are dynamically linked. You may replace them, modify them and relink, and reverse engineer to debug your changes, as the LGPL allows. The base source holds the library source and BUILD.txt explains the build.",
+      "licences": ["GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-or-later", "LGPL-2.0-or-later", "LGPL-2.1-or-later", "LGPL-3.0-or-later", "Apache-2.0", "BSD-3-Clause", "BSD-4-Clause", "0BSD", "MIT"],
+      "files": ["base.json", "base/*.bin", "packs/*.gz"],
+      "notices": ["notices/*", "licences/notices/*", "packages.json", "libraries.json", "obligations.json", "NOTICE.txt", "BUILD.txt"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "guest-c-dev",
+      "title": "C development disk: GCC 12, binutils, make, GDB, Clang and LLVM 14, Python 3.11",
+      "statement": "GCC, binutils and the GCC runtime code are conveyed under GPLv3, with the GCC Runtime Library Exception notices kept.",
+      "licences": ["GPL-3.0-or-later", "GCC-exception-3.1", "LGPL-2.1-or-later", "Apache-2.0", "LLVM-exception", "Python-2.0", "Sleepycat", "BSD-4-Clause", "MIT"],
+      "files": ["c-dev.json", "c-dev/*.bin", "packs/*.gz"],
+      "notices": ["licences/c-dev/notices/*", "packages.json", "libraries.json", "NOTICE.txt"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "emulator",
+      "title": "v64 emulator in WebAssembly, with its Rust standard library code",
+      "licences": ["BSD-2-Clause", "MIT", "Apache-2.0", "LLVM-exception"],
+      "files": ["v86.wasm", "libv86.mjs"],
+      "notices": ["licences/emulator/*", "licences/emulator/rust/**", "licences/incorporated/*"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "firmware",
+      "title": "SeaBIOS and its VGA BIOS",
+      "licences": ["LGPL-3.0-or-later", "GPL-3.0-or-later"],
+      "files": ["seabios.bin", "vgabios.bin"],
+      "notices": ["licences/emulator/seabios/*"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "runtime-modules",
+      "title": "The project's own web files: loader, session, ping, guest and runtime modules",
+      "licences": ["MIT"],
+      "files": ["loader.mjs", "runtime.mjs", "session.mjs", "ping.mjs", "guest.mjs", "profile-data.mjs"],
+      "optional": ["compiler-channel.mjs", "sw.js", "frame.html", "frame.mjs", "offline-manifest.json"],
+      "notices": ["LICENSE"],
+      "source": ["runtime-linux-source.tar.gz"]
+    },
+    {
+      "name": "rc4-profiles",
+      "title": "The RC.4 profile loader, unchanged",
+      "licences": ["MIT"],
+      "files": ["profiles.mjs"],
+      "notices": ["LICENSE"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "supplement",
+      "title": "TinyCC 0.9.27 and the session helper, linked statically with musl 1.2.3. They run only inside the snapshot.",
+      "statement": "TinyCC is under the LGPL. It is linked statically, so the supplement source carries everything needed to rebuild it and to relink tcc.o with a modified libtcc.a, with the steps in supplement-README.md. musl and the session helper are MIT.",
+      "requires_base": true,
+      "licences": ["LGPL-2.1-or-later", "MIT"],
+      "files": ["prepared.gz"],
+      "notices": ["licences/supplement/*", "notices/supplement/*"],
+      "source": ["supplement-source.tar", "supplement-README.md"]
+    },
+    {
+      "name": "snapshot",
+      "title": "The fast-start snapshot: saved machine state after boot, holding every component of the guest and the supplement",
+      "statement": "The snapshot is captured once and released by its reviewed SHA-256. Its source is the source of every component it holds, and this repository's capture scripts and configuration at the release commit. It holds no course files.",
+      "includes": ["linux", "init", "guest-base", "guest-c-dev", "firmware", "supplement"],
+      "licences": [],
+      "files": ["prepared.gz"],
+      "notices": [],
+      "source": ["runtime-linux-source.tar.gz"]
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+# Release files
+
+These tools turn a sealed runtime tree into the files of one release, as
+section 2 of the
+[runtime release contract](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/design/runtime-release-contract.md)
+asks. They write only into the output folder. Nothing here uploads,
+publishes or deploys.
+
+## Inputs
+
+- The sealed version folder from `tools/capture` (`stage.cjs` `stage()`).
+  It must match its own `SHA256SUMS`.
+- The folder `tools/supplement/build.sh` wrote.
+- The base source, `complete-corresponding-source.tar.gz`, from
+  `tools/base/assemble.py`. It must have the carried size and SHA-256 in
+  `release/components.json`: same bytes, same name as RC.7.
+- The version and the release commit.
+- The reviewed snapshot: the SHA-256 and size of `prepared.gz`. The tree's
+  `prepared.gz` and the binding in `profile-data.mjs` must name exactly
+  this snapshot, bound to this version's address. A new capture changes
+  only this input.
+
+The runtime's address comes from one setting, `release/site.json`.
+
+## What `make.py` writes
+
+- `site/<folder><version>/`: the version folder for Pages. The notices
+  page replaces the RC.4 `index.html`. The supplement's licence texts and
+  notices go under `licences/supplement/` and `notices/supplement/`.
+  `SHA256SUMS` in the folder is written again.
+- `sources/`: every source file of the release.
+  - `complete-corresponding-source.tar.gz`, the base source, unchanged.
+  - `supplement-source.tar`: the pinned TinyCC and musl inputs, the
+    licence and copyright texts from the build, and the supplement
+    scripts. No course files.
+  - `supplement-README.md`: the supplement's build and relinking steps.
+  - `runtime-linux-source.tar.gz`: this repository at the release commit.
+    It is the source of the runtime modules and of the snapshot's capture
+    scripts and configuration.
+- `release/`: `inventory.json`, `SHA256SUMS` and
+  `runtime-linux-<version>-offline.tar`.
+
+`release/components.json` says, for each component, which served files
+it has, its licences, its notice files and its source files.
+`release/licences.json` maps each licence to its text in the folder. The
+inventory fails closed if a runtime file is in no component, a licence
+has no text, a pattern matches nothing, or a source file differs from
+its pin. Both files are a starting list for the licensing review.
+
+## The offline archive
+
+One top folder, `runtime-linux-<version>/`, holding every Pages file at
+its Pages path, every source file, `inventory.json`, `SHA256SUMS`,
+`OFFLINE.md`, `start.html` and `preview.py`. `sha256sum -c SHA256SUMS`
+works in that folder. Every member is a plain file with fixed owner,
+mode and time, so the same inputs give the same bytes. `archive.py check`
+proves the archive equals the standalone files.
+
+`preview.py` checks every file against `inventory.json`, then serves the
+folder on 127.0.0.1 only, at the same paths as Pages, with folder
+addresses and the trailing-slash redirect. It refuses other hosts and
+cross-site requests. The loader restores the snapshot from any
+127.0.0.1 folder, so `start.html` restores it offline.
+
+## Run
+
+```sh
+python3 -B tools/release/make.py TREE BUILD BASE VERSION COMMIT SNAPSHOT_SHA256 SNAPSHOT_SIZE OUTPUT
+python3 -B -m unittest discover -s tools/release
+```
+
+The unit tests use small fixtures and the file names of a real sealed
+tree in `testdata/tree-names.txt`.
