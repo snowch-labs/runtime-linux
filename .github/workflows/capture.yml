@@ -15,6 +15,12 @@ name: Snapshot capture
 # a required check.
 on:
   workflow_dispatch:
+    inputs:
+      method:
+        description: normal, or warm-gcc (one throwaway GCC build before saving)
+        type: choice
+        options: [normal, warm-gcc]
+        default: normal
   # A run on main makes the snapshot a release can carry.
   push:
     branches: [main]
@@ -66,6 +72,8 @@ jobs:
       - name: Rebuild the supplement offline and compare it with its pins
         run: bash tools/supplement/build.sh "$RUNNER_TEMP/supplement"
       - name: Add the runtime modules and capture the snapshot twice
+        env:
+          CAPTURE_METHOD: ${{ inputs.method || 'normal' }}
         run: |
           set -euo pipefail
           export CHROMIUM="$(command -v google-chrome)"

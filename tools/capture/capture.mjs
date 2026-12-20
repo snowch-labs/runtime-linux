@@ -15,6 +15,9 @@
 const PROGRAM = '#include <stdio.h>\n#include <stdbool.h>\n#include <limits.h>\n' +
   'int main(void){bool b=true;printf("%d %u %.1f\\n",b,UINT_MAX,2.5);return 0;}\n';
 
+// The optional GCC warm-up program. Its output proves it ran.
+const WARM = '#include <stdio.h>\nint main(void){int s=0;for(int i=1;i<=10;i++)s+=i;printf("warm %d\\n",s);return 0;}\n';
+
 // Copy TinyCC, its helper library and its headers from the host folder into
 // /tmp/tiny, where -B/tmp/tiny makes TinyCC look for them.
 async function install(vm, tool) {
@@ -43,8 +46,10 @@ async function digest(bytes) {
 }
 
 // root: the runtime folder on this origin. tool: [name, base64] pairs.
-// helper: base64 session helper. helperPin: its SHA-256.
-export async function capture(root, {tool, helper, helperPin}) {
+// helper: base64 session helper. helperPin: its SHA-256. warmGcc: build and
+// run one throwaway program with GCC before saving, so cc1, as, ld and the
+// headers they read are in the guest's page cache in the snapshot.
+export async function capture(root, {tool, helper, helperPin, warmGcc = false}) {
   const directory = new URL(root, location.href);
   if (location.hostname !== '127.0.0.1' || directory.origin !== location.origin)
     throw Error('Capture runs on loopback only');
@@ -72,6 +77,11 @@ export async function capture(root, {tool, helper, helperPin}) {
         !trace.includes('/usr/include/stdio.h') || !trace.includes('/tmp/tiny/include/stdbool.h') ||
         !trace.includes('/tmp/tiny/libtcc1.a') || !trace.includes('crtn.o'))
       throw Error('TinyCC check failed: ' + JSON.stringify(r));
+    if (warmGcc) {
+      const g = await guest.run('mkdir /tmp/warm && cd /tmp/warm && cat > main.c && ' +
+        'gcc -std=c17 -Wall -Wextra main.c -o next && ./next && cd / && rm -rf /tmp/warm', WARM);
+      if (g.status || g.expired || g.out !== 'warm 55\n') throw Error('GCC warm-up failed: ' + JSON.stringify(g));
+    }
     // Stage the session helper. restore runs it after every restore.
     await vm.create_file('/session', program);
     const s = await guest.run('cp /mnt/host/session /tmp/session && chmod 700 /tmp/session');

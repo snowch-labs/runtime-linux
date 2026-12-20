@@ -11,6 +11,9 @@
 //               and the files to upload, prepared.gz and this report as
 //               capture.json, go to OUTPUT/snapshot/.
 // Set CHROMIUM to the browser to use. Prints a JSON report.
+// Set CAPTURE_METHOD to warm-gcc to build one throwaway program with GCC
+// before saving (see capture.mjs). The default is normal. The report and its
+// digest name the method.
 //
 // The second capture is only compared with the first. It is not kept.
 //
@@ -27,6 +30,7 @@ const stage = require('./stage.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
 // The files the snapshot's source includes from this repository.
+const METHODS = ['normal', 'warm-gcc'];
 const SOURCE = ['runtime', 'tools/base', 'tools/capture', 'tools/supplement', '.github/workflows/capture.yml'];
 
 // The commit the capture ran from, and the git object of each source folder,
@@ -93,7 +97,7 @@ function difference(a, b) {
   };
 }
 
-async function captureOnce(port, version, toolchain) {
+async function captureOnce(port, version, toolchain, method) {
   const {chromium} = require('playwright');
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || undefined,
@@ -118,7 +122,7 @@ async function captureOnce(port, version, toolchain) {
     const result = await page.evaluate(async (args) => {
       const {capture} = await import('/capture/capture.mjs');
       return capture(args.folder, args);
-    }, {folder: stage.folderPath(version), tool: toolchain.tool, helper: toolchain.helper.toString('base64'),
+    }, {folder: stage.folderPath(version), warmGcc: method === 'warm-gcc', tool: toolchain.tool, helper: toolchain.helper.toString('base64'),
       helperPin: stage.sha(toolchain.helper)});
     assert.deepEqual(errors, []);
     assert.deepEqual(outside, [], 'Request off loopback');
@@ -138,7 +142,9 @@ async function main([base, supplement, output]) {
   const tree = stage.treePath(output, version);
   fs.mkdirSync(path.dirname(tree), {recursive: true});
   fs.cpSync(base, tree, {recursive: true, errorOnExist: true, force: false});
-  const report = {version, overlay: stage.overlay(tree, version)};
+  const method = process.env.CAPTURE_METHOD || 'normal';
+  assert.ok(METHODS.includes(method), 'Unexpected CAPTURE_METHOD ' + method);
+  const report = {version, method, overlay: stage.overlay(tree, version)};
   const toolchain = stage.toolchain(supplement);
   const pages = new Map([
     ['/capture/', fs.readFileSync(path.join(__dirname, 'capture.html'))],
@@ -148,7 +154,7 @@ async function main([base, supplement, output]) {
   const captures = [];
   try {
     // Two independent captures from the same tree, each in a new browser.
-    for (let i = 0; i < 2; i++) captures.push(await captureOnce(server.port, version, toolchain));
+    for (let i = 0; i < 2; i++) captures.push(await captureOnce(server.port, version, toolchain, method));
   } finally {
     await server.close();
   }
@@ -168,6 +174,7 @@ async function main([base, supplement, output]) {
   const pin = stage.pins();
   report.digest = {
     artifact: stage.ARTIFACT,
+    method,
     [stage.STATE]: {bytes: sealed[0].spec.bytes, sha256: sealed[0].spec.sha256},
     expanded: {bytes: sealed[0].spec.raw, sha256: report.captures[0].raw_sha256},
     tree: stage.describeTree(tree),
