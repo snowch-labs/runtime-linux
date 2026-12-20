@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: MIT
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import release_state as state
+
+
+def write(root, manifest=b'null\n', hosted=b'{"hosted": []}\n', suspended=b'{"suspended": []}\n'):
+    release = root/'release'
+    release.mkdir()
+    (release/'manifest.json').write_bytes(manifest)
+    (release/'hosted.json').write_bytes(hosted)
+    (release/'suspended.json').write_bytes(suspended)
+    return release
+
+
+class Versions(unittest.TestCase):
+    def test_accepts_contract_forms(self):
+        for value in ('v0.2.0-rc.1', 'v0.2.0', 'v10.0.0-rc.0', 'v1.2.3'):
+            self.assertEqual(state.version(value), value)
+
+    def test_rejects_other_forms(self):
+        for value in ('0.2.0', 'v0.2', 'v01.2.0', 'v0.2.0-rc.01', 'v0.2.0-beta.1', 'v0.2.0-rc',
+                      'runtime-linux-v0.2.0', ' v0.2.0', 'v0.2.0\n', 'v\u0661.0.0', 1, None):
+            with self.assertRaisesRegex(ValueError, 'Unexpected version'):
+                state.version(value)
+
+    def test_tag_length(self):
+        # runtime-linux- is 14 characters, so a version may have 50.
+        fits = 'v1.0.0-rc.' + '1' * 40
+        self.assertEqual(len(fits), 50)
+        state.version(fits)
+        with self.assertRaisesRegex(ValueError, 'Unexpected version'):
+            state.version(fits + '1')
+
+
+class Repository(unittest.TestCase):
+    def test_committed_files_are_idle(self):
+        m, serve, held = state.check()
+        self.assertIsNone(m)
+        self.assertEqual(serve, [])
+        self.assertEqual(held, [])
+
+
+class Manifest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.release = write(Path(self.tmp.name))
+        (self.release/'notes').mkdir()
+        (self.release/'notes/rc1.md').write_text('notes\n')
+
+    def load(self, value):
+        return state.manifest(json.dumps(value).encode(), self.release)
+
+    def good(self):
+        return {'version': 'v0.2.0-rc.1', 'title': 'Browser Linux runtime v0.2.0-rc.1',
+                'notes': 'notes/rc1.md'}
+
+    def test_null_is_idle(self):
+        self.assertIsNone(state.manifest(b'null\n', self.release))
+
+    def test_release(self):
+        self.assertEqual(self.load(self.good())['version'], 'v0.2.0-rc.1')
+        self.assertEqual(self.load({**self.good(), 'expect': {}})['version'], 'v0.2.0-rc.1')
+
+    def test_fields(self):
+        for value in ([], 'v0.2.0-rc.1', {'title': 't', 'notes': 'notes/rc1.md'},
+                      {**self.good(), 'tag': 'v0.2.0-rc.1'},
+                      {**self.good(), 'course': {}}, {**self.good(), 'assets': {}}):
+            with self.assertRaisesRegex(ValueError, 'Unexpected manifest fields'):
+                self.load(value)
+
+    def test_title_notes_and_pins(self):
+        for change, message in (({'title': ''}, 'title'), ({'title': ' t'}, 'title'),
+                                ({'title': 'a\nb'}, 'title'), ({'notes': 'notes/missing.md'}, 'notes'),
+                                ({'notes': '../manifest.json'}, 'notes'), ({'notes': 'rc1.md'}, 'notes'),
+                                ({'expect': {'profile_sha256': '0' * 64}}, 'pins'),
+                                ({'expect': []}, 'pins'), ({'version': 'v0.2.0-rc.01'}, 'version')):
+            with self.assertRaisesRegex(ValueError, message):
+                self.load({**self.good(), **change})
+
+    def test_raw_input(self):
+        with self.assertRaisesRegex(ValueError, 'over'):
+            state.manifest(b' ' * (state.MANIFEST_LIMIT + 1), self.release)
+        with self.assertRaisesRegex(ValueError, 'not valid JSON'):
+            state.manifest(b'{', self.release)
+        with self.assertRaisesRegex(ValueError, 'Repeated'):
+            state.manifest(b'{"version": "v0.2.0-rc.1", "version": "v0.2.0-rc.2"}', self.release)
+
+
+class HostedAndSuspended(unittest.TestCase):
+    def test_contract_example(self):
+        self.assertEqual(state.hosted(b'{"hosted": ["v0.2.0-rc.1"]}'), ['v0.2.0-rc.1'])
+        self.assertEqual(state.hosted(b'{"hosted": ["v0.2.0-rc.1", "v0.2.0-rc.2"]}'),
+                         ['v0.2.0-rc.1', 'v0.2.0-rc.2'])
+        self.assertEqual(state.suspended(b'{"suspended": ["v0.2.0-rc.1"]}'), ['v0.2.0-rc.1'])
+
+    def test_at_most_two_hosted(self):
+        with self.assertRaisesRegex(ValueError, 'At most 2'):
+            state.hosted(b'{"hosted": ["v0.2.0-rc.1", "v0.2.0-rc.2", "v0.2.0-rc.3"]}')
+        state.suspended(b'{"suspended": ["v0.2.0-rc.1", "v0.2.0-rc.2", "v0.2.0-rc.3"]}')
+
+    def test_shape(self):
+        for read, key in ((state.hosted, 'hosted'), (state.suspended, 'suspended')):
+            for raw in (b'null', b'[]', b'{}', f'{{"{key}": "v0.2.0-rc.1"}}'.encode(),
+                        f'{{"{key}": [], "extra": 1}}'.encode()):
+                with self.assertRaisesRegex(ValueError, 'Expected'):
+                    read(raw)
+            with self.assertRaisesRegex(ValueError, 'twice'):
+                read(f'{{"{key}": ["v0.2.0-rc.1", "v0.2.0-rc.1"]}}'.encode())
+            with self.assertRaisesRegex(ValueError, 'Unexpected version'):
+                read(f'{{"{key}": ["0.2.0"]}}'.encode())
+            with self.assertRaisesRegex(ValueError, 'Repeated'):
+                read(f'{{"{key}": [], "{key}": []}}'.encode())
+
+    def test_check_reads_all_three(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp), hosted=b'{"hosted": ["v0.2.0-rc.1"]}')
+            self.assertEqual(state.check(Path(tmp)), (None, ['v0.2.0-rc.1'], []))
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp), suspended=b'{"suspended": [1]}')
+            with self.assertRaisesRegex(ValueError, 'Unexpected version'):
+                state.check(Path(tmp))
+
+
+if __name__ == '__main__':
+    unittest.main()

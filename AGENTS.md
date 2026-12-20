@@ -1,0 +1,73 @@
+# Working in runtime-linux
+
+This repository builds the browser Linux runtime, publishes each version
+as a GitHub release and serves the hosted versions on Pages. The
+[runtime release contract](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/design/runtime-release-contract.md)
+says what a release must contain and how it goes live and comes down.
+The [licensing decisions](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/licensing/decisions.md#runtime-releases)
+say why. Both live on shared `main` and bind work here. This file only
+points at them. If they disagree with it, they win.
+
+## Rules
+
+- Source is offered only as files on the release, linked beside each
+  binary with size and SHA-256. Never delete or replace a release source
+  file. The one exception is the owner's recorded decision in an
+  incident, with a corrected, separately named file beside it
+  ([Release source](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/licensing/decisions.md#release-source)).
+- Make no written offer
+  ([Runtime releases](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/licensing/decisions.md#runtime-releases)).
+- Merging a reviewed change to `main` approves the release that
+  `release/manifest.json` names and the Pages deploy of that commit,
+  after its checks pass. A merge does not approve a deploy that removes
+  source, which is a retirement, or one that brings back a suspended
+  version. That needs the pull request that clears the suspension and
+  records the incident steps. A deploy that only removes hosted versions
+  never waits
+  ([Protection and approval](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/design/runtime-release-contract.md#protection-and-approval)).
+- The attest step and the Pages deploy stay in this repository's own
+  workflow files. Shared's reusable workflows, pinned by commit, only
+  check ([Where the attest step lives](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/design/runtime-release-contract.md#where-the-attest-step-lives)).
+- No token crosses repositories. Read other repositories anonymously or
+  with this repository's own default token. Give each job only the
+  permissions in the contract's
+  [Permissions](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/design/runtime-release-contract.md#permissions)
+  table. Pin every action by full commit SHA.
+- This repository stays public. It is never made private, deleted or
+  transferred, and has no custom Pages domain
+  ([One operator](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/design/runtime-release-contract.md#one-operator)).
+- Private repository names and personal details never go in public
+  text: files, commits, pull requests, issues or release notes.
+- Each new binary or snapshot needs its own licensing review before
+  release. Follow the
+  [independent review procedure](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/licence-compliance-and-remediation.md#independent-licensing-review).
+  For a report or a failed check, follow the
+  [incident procedure](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/licence-compliance-and-remediation.md#respond-to-a-report-or-failed-check).
+- Never commit binaries, disk images or third-party source. Never refresh
+  a hash just to make a check pass.
+
+## State files
+
+| File | Idle form | Meaning |
+| --- | --- | --- |
+| `release/manifest.json` | `null` | The next release: `version`, `title`, `notes` and optional `expect`. |
+| `release/hosted.json` | `{"hosted": []}` | The versions Pages must serve, at most two. |
+| `release/suspended.json` | `{"suspended": []}` | Versions whose binary is suspended. Every deploy leaves them out. |
+
+## Checks
+
+The required check is `preflight` in
+[checks.yml](.github/workflows/checks.yml). Run the same checks before
+you push, from the repository root, with Python 3:
+
+```sh
+set -eu
+git diff --cached --check
+python3 -B tools/checks/source_check.py
+python3 -B -m unittest discover -s tools/checks
+python3 -B tools/checks/release_state.py
+```
+
+`tools/checks/source_check.py` and its test are copies of shared's
+`platform/distribution` files at the commit in `checks.yml`. CI compares
+them. Change them on shared first, then move the pin.

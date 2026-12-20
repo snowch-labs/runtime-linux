@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: MIT
+"""Check the shape of the release state files.
+
+The runtime release contract on shared main defines these files:
+release/manifest.json, release/hosted.json and release/suspended.json.
+This check reads only the files. It does not ask GitHub whether a version
+is published.
+"""
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = 'runtime-linux'
+# As shared's pipeline.py and C Foundry's release.py: ASCII digits, no leading zeros.
+NUMBER = '(?:0|[1-9][0-9]*)'
+VERSION = re.compile(fr'v{NUMBER}\.{NUMBER}\.{NUMBER}(?:-rc\.{NUMBER})?')
+TAG_LIMIT = 64
+MANIFEST_LIMIT = 100_000
+HOSTED_LIMIT = 2
+NOTES = re.compile(r'notes/[A-Za-z0-9_-][A-Za-z0-9._-]*\.md')
+# The contract keeps `expect` but names no pins for a runtime yet. The build
+# change that adds them also adds their names here.
+EXPECT = frozenset()
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_keys(pairs):
+    keys = [key for key, _ in pairs]
+    require(len(keys) == len(set(keys)), 'Repeated JSON key')
+    return dict(pairs)
+
+
+def parse(raw, name):
+    try:
+        return json.loads(raw, object_pairs_hook=unique_keys)
+    except json.JSONDecodeError as error:
+        raise ValueError(f'{name} is not valid JSON: {error}') from None
+
+
+def version(value):
+    """Check one version, such as v0.2.0-rc.1. Its tag is runtime-linux-<version>."""
+    require(isinstance(value, str) and VERSION.fullmatch(value)
+            and len(f'{RUNTIME}-{value}') <= TAG_LIMIT,
+            f'Unexpected version {value!r}. Use vX.Y.Z or vX.Y.Z-rc.N with ASCII digits '
+            f'and no leading zeros. The tag must be at most {TAG_LIMIT} characters.')
+    return value
+
+
+def versions(data, key, limit=None):
+    require(isinstance(data, dict) and set(data) == {key} and isinstance(data[key], list),
+            f'Expected {{"{key}": [...]}}')
+    listed = [version(v) for v in data[key]]
+    require(len(listed) == len(set(listed)), f'A version is listed twice in {key}')
+    if limit is not None:
+        require(len(listed) <= limit, f'At most {limit} versions may be {key}')
+    return listed
+
+
+def manifest(raw, release):
+    """Return the next release, or None when the manifest is null."""
+    require(len(raw) <= MANIFEST_LIMIT, f'manifest.json is over {MANIFEST_LIMIT} bytes')
+    m = parse(raw, 'manifest.json')
+    if m is None:
+        return None
+    require(isinstance(m, dict) and {'version', 'title', 'notes'} <= set(m)
+            <= {'version', 'title', 'notes', 'expect'}, 'Unexpected manifest fields')
+    version(m['version'])
+    title = m['title']
+    require(isinstance(title, str) and title and title.strip() == title and '\n' not in title,
+            'Unexpected title')
+    notes = m['notes']
+    require(isinstance(notes, str) and NOTES.fullmatch(notes) and (release/notes).is_file(),
+            'Unexpected notes path. Use notes/<name>.md beside manifest.json.')
+    expect = m.get('expect', {})
+    require(isinstance(expect, dict) and set(expect) <= EXPECT, 'Unexpected pins in expect')
+    return m
+
+
+def hosted(raw):
+    return versions(parse(raw, 'hosted.json'), 'hosted', HOSTED_LIMIT)
+
+
+def suspended(raw):
+    return versions(parse(raw, 'suspended.json'), 'suspended')
+
+
+def check(root=ROOT):
+    release = root/'release'
+    m = manifest((release/'manifest.json').read_bytes(), release)
+    serve = hosted((release/'hosted.json').read_bytes())
+    held = suspended((release/'suspended.json').read_bytes())
+    return m, serve, held
+
+
+if __name__ == '__main__':
+    m, serve, held = check()
+    print('manifest.json:', 'null, nothing to release' if m is None else m['version'])
+    print('hosted.json:', ', '.join(serve) or 'no versions')
+    print('suspended.json:', ', '.join(held) or 'no versions')
+    sys.exit(0)
