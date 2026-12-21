@@ -107,7 +107,8 @@ def tree(root, state=STATE, address=None):
     address = address or common.base(SITE, VERSION)
     descriptor = {'machine': 'm', 'bytes': len(state), 'raw': 99, 'sha256': sha(state), 'helper': 'h',
                   'encoding': 'gzip', 'staged': True, 'parallel': True, 'ping': True}
-    data = ('export const inventory={},packs={};\nexport const hosted='
+    packs = {'boot': [{'keys': ['base/0', 'c-dev/0']}], 'gcc': [{'keys': ['c-dev/3']}]}
+    data = ('export const inventory={},packs=' + json.dumps(packs) + ';\nexport const hosted='
             + json.dumps(json.dumps([address, descriptor])) + ';\n')
     files = {
         'index.html': RC4_INDEX, 'LICENSE': b'MIT licence\n', 'licences/common-licenses/GPL-2': b'GPL-2 text\n',

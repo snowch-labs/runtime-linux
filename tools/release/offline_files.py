@@ -43,6 +43,7 @@ SETS = common.ROOT/'release'/'sets.json'
 SET_NAME = re.compile('[a-z][a-z0-9-]{0,31}')
 RANGES = re.compile(r'(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?(?:,(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?)*')
 PACKS = 'packs/'
+DATA = 'profile-data.mjs'
 
 
 
@@ -119,8 +120,21 @@ def read_sets(path=SETS):
     return p
 
 
+def pack_blocks(folder):
+    """Every disk block the packs hold, as 'disk/index', from the packs value in profile-data.mjs."""
+    text = (Path(folder)/DATA).read_text()
+    found = re.search(r'\bpacks=', text)
+    require(found, DATA + ' has no packs')
+    packs, _ = json.JSONDecoder().raw_decode(text, found.end())
+    require(isinstance(packs, dict), DATA + ': unexpected packs')
+    return {key for specs in packs.values() for spec in specs for key in spec['keys']}
+
+
 def sets(folder, policy):
-    """The manifest's sets: {name: {title}} for core, {name: {title, files}} for the others."""
+    """The manifest's sets: {name: {title}} for core, {name: {title, files}} for the others.
+
+    The packs go with other, as only a normal boot reads them. A normal boot without them reads
+    the same blocks one by one, so each must be in core or on the base disk."""
     folder = Path(folder)
     profile = folder/policy['profile']['path']
     require(profile.is_file() and common.sha256_file(profile) == policy['profile']['sha256'],
@@ -132,6 +146,9 @@ def sets(folder, policy):
     require(all(b <= every for b in blocks.values()), 'sets.json names a block the disk lacks')
     require(set().union(*blocks.values()) == every, 'A block is in no set')
     require(not any(blocks[n] & blocks['core'] for n in blocks if n != 'core'), 'An add-on repeats a core block')
+    outside = sorted(k for k in pack_blocks(folder) if not k.startswith('base/')
+                     and not (k.startswith(policy['disk'] + '/') and int(k.split('/')[1]) in blocks['core']))
+    require(not outside, 'A pack holds a block outside core: ' + ', '.join(outside[:5]))
     out = {}
     for n, spec in policy['sets'].items():
         out[n] = {'title': spec['title']}

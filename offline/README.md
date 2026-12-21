@@ -95,7 +95,10 @@ The save can be split into sets (contract save rules 10 to 12).
 version folder, by hand. It needs `unsquashfs`, `readelf` and the Python
 packages PySquashfsImage 0.9.0 and lz4. The release build fails if the
 disk differs from the one `sets.json` was made from, if a block is in no
-set, or if an add-on repeats a core block.
+set, if an add-on repeats a core block, or if a pack holds a c-dev block
+outside core. The packs are in `other`, but a normal boot without them
+reads the same blocks one by one. With the loader change in the same
+version, a learner who saved only core can then still boot offline.
 
 ## The save
 

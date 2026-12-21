@@ -518,7 +518,9 @@ class Release(Temp):
                              (policy(other={'title': 'Other', 'blocks': '1'}), 'in no set'),
                              (policy(other={'title': 'Other', 'blocks': '2,9'}), 'the disk lacks'),
                              ({**fx.SETS, 'profile': {'path': 'c-dev.json', 'sha256': '0' * 64}}, 'differs'),
-                             ({**fx.SETS, 'blocks': 5}, 'block count')):
+                             ({**fx.SETS, 'blocks': 5}, 'block count'),
+                             (policy(core={'title': 'Core', 'blocks': '0'}, other={'title': 'Other', 'blocks': '2-3'}),
+                              'pack holds a block outside core: c-dev/3')):
             with self.assertRaisesRegex(ValueError, message):
                 offline_files.sets(folder, bad)
         for change in ('drop-licence', 'drop-notice', 'size', 'kind'):
