@@ -385,6 +385,28 @@ class Built(Temp):
         with self.assertRaisesRegex(ValueError, 'metadata'):
             pipeline.validate({**row, 'prerelease': False}, self.m, built, self.commit, 'b', draft=False)
 
+    def test_published_notes_match_what_was_sent(self):
+        # The first release failed here: the real notes end with {{files}}, whose
+        # rows end in a newline. GitHub keeps the body as sent, and validate()
+        # compared it stripped with the unstripped notes.
+        built = pipeline.examine(self.build, self.m, self.commit)
+        m = {**self.m, 'notes': 'notes/v0.2.0-rc.1.md'}
+        template = pipeline.notes_template(m)
+        self.assertTrue(template.rstrip().endswith('{{files}}'))
+        for t in (template, NOTES, template.replace('\n', '\r\n')):
+            notes = pipeline.render(m, built, self.commit, t)
+            self.assertEqual(notes, notes.strip())
+            row = dict(tag_name='runtime-linux-v0.2.0-rc.1', target_commitish=self.commit, draft=False,
+                       prerelease=True, name=m['title'], author={'login': pipeline.BOT},
+                       assets=[dict(name=n, state='uploaded', size=s, digest='sha256:' + p,
+                                    browser_download_url=common.download(pipeline.SITE, fx.VERSION, n))
+                               for n, (s, p) in built.items()])
+            for body in (notes, notes + '\n', notes.replace('\n', '\r\n') + '\r\n'):
+                pipeline.validate({**row, 'body': body}, m, built, self.commit, notes, draft=False)
+                pipeline.validate({**row, 'body': body}, m, built, self.commit, notes + '\n', draft=False)
+            with self.assertRaisesRegex(ValueError, 'metadata'):
+                pipeline.validate({**row, 'body': notes + 'x'}, m, built, self.commit, notes, draft=False)
+
     def test_hosting_build_from_local_output(self):
         p = dict(served=[fx.VERSION], removed=[], removal_only=False,
                  status={'runtime': 'runtime-linux', 'versions': {fx.VERSION: {'state': 'hosted'}}})
