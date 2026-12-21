@@ -10,6 +10,24 @@
 
 export const MANIFEST = 'offline-manifest.json';
 export const STATUS = '../status.json';
+// Whether the worker keeps what the runtime fetches: one mark for every
+// version of this runtime, in a cache of its own, so that removing a
+// version's files does not turn keeping back on.
+export const SETTINGS = 'runtime settings';
+export const keepKey = (base) => new URL('../keep', base).href;
+// Written by a save the learner asked for. A resume needs it.
+export const consentKey = (base) => new URL(MANIFEST + '?consent', base).href;
+const VERSION_FORM = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.(?:0|[1-9][0-9]*))?$/;
+
+// How to call the TinyCC that the snapshot carries. The same text as
+// tinycc in runtime.mjs (a test compares them). Only a start that returns
+// restored: true has TinyCC: a normal boot has GCC alone.
+const lib = '/usr/lib/x86_64-linux-gnu';
+export const tinycc = Object.freeze({
+  command: '/tmp/tiny/tcc -B/tmp/tiny -Wall -nostdlib -nostdinc -I/tmp/tiny/include ' +
+    '-I/usr/include/x86_64-linux-gnu -I/usr/include ' + lib + '/crt1.o ' + lib + '/crti.o',
+  libraries: ' -lc /tmp/tiny/libtcc1.a ' + lib + '/crtn.o',
+});
 // Save requests carry this header, so the worker sends them to the network.
 export const SAVE_HEADER = 'x-runtime-save';
 const SAFE = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._+\/-]+$/;
@@ -26,7 +44,9 @@ export async function matches(entry, buffer) {
   return buffer.byteLength === entry.size && await sha256(buffer) === entry.sha256;
 }
 
-// The manifest's bytes: {runtime, version, files: [{path, size, sha256}]}.
+// The manifest's bytes: {runtime, version, files: [{path, size, sha256}],
+// notices: [path]}. notices names the files the worker keeps first: the
+// notices page, terms.html and the licence texts.
 export function readManifest(bytes, version) {
   const m = JSON.parse(new TextDecoder().decode(bytes));
   if (!m || m.version !== version || !Array.isArray(m.files) || !m.files.length) throw Error('Unexpected offline manifest');
@@ -37,6 +57,8 @@ export function readManifest(bytes, version) {
       throw Error('Unexpected offline manifest row');
     seen.add(f.path);
   }
+  if (m.notices !== undefined && (!Array.isArray(m.notices) || !m.notices.every((p) => seen.has(p))))
+    throw Error('Unexpected offline manifest notices');
   return m;
 }
 
@@ -99,7 +121,7 @@ export async function save({base, manifestBytes, manifest, cache, fetcher = fetc
     new Response(manifestBytes, {headers: {'content-type': 'application/json'}}));
   const files = manifest.files;
   const stats = {files: files.length, reused: 0, fetched: 0, replaced: 0, retries: 0, errors: []};
-  let next = 0, done = 0;
+  let next = 0, done = 0, quota = false;
   async function one(entry) {
     const url = new URL(entry.path, base).href;
     const old = await cache.match(url);
@@ -116,19 +138,23 @@ export async function save({base, manifestBytes, manifest, cache, fetcher = fetc
     stats.fetched++;
   }
   async function lane() {
-    while (next < files.length) {
+    while (next < files.length && !quota) {
       const entry = files[next++];
       try {
         await one(entry);
       } catch (error) {
+        // The device is full: stop at the first quota error, not after every file.
+        if (error?.name === 'QuotaExceededError') quota = true;
         stats.errors.push(String(error?.message || error));
       }
       progress?.(++done, files.length);
     }
   }
   await Promise.all(Array.from({length: Math.min(concurrency, files.length)}, lane));
-  return {...stats, complete: stats.errors.length === 0, errors: stats.errors.slice(0, 10),
+  const result = {...stats, complete: stats.errors.length === 0 && !quota, errors: stats.errors.slice(0, 10),
     errorCount: stats.errors.length};
+  if (quota) result.code = 'quota';
+  return result;
 }
 
 // The saved manifest, or null when this version was never saved here.
@@ -166,11 +192,33 @@ export async function damagedModules(base, manifest, cache) {
   return bad;
 }
 
-// A quick check before a start: is every file there? All bytes are checked by
-// save and verify; a start checks only the start modules' bytes.
-export async function present(base, manifest, cache) {
+// How much of the manifest a cache holds, by the manifest's sizes.
+export async function held(base, manifest, cache) {
   const have = new Set((await cache.keys()).map((r) => r.url));
-  return manifest.files.every((f) => have.has(new URL(f.path, base).href));
+  let files = 0, bytes = 0;
+  for (const f of manifest.files) {
+    if (have.has(new URL(f.path, base).href)) {
+      files++;
+      bytes += f.size;
+    }
+  }
+  return {files, bytes};
+}
+
+export const totals = (manifest) => ({files: manifest.files.length,
+  bytes: manifest.files.reduce((sum, f) => sum + f.size, 0)});
+
+// Plain words for a runtime that stopped by itself after it started.
+// missing: the files the worker could not get, because the network failed.
+export function crashed(error, missing = [], online = true) {
+  const cause = String(error?.message || error);
+  if (missing.length || !online) {
+    const which = missing.length ? ' (' + missing.slice(0, 3).join(', ') + ')' : '';
+    return {code: 'offline-missing', detail: {missing: missing.slice(0, 20), cause},
+      error: 'Linux stopped. It needs a file that is not on this device' + which +
+        ', and the network could not be reached. Connect to the internet, then start Linux again.'};
+  }
+  return {code: 'crash', detail: {cause}, error: 'Linux stopped unexpectedly (' + cause + '). Start Linux again.'};
 }
 
 class Refused extends Error {
@@ -181,31 +229,96 @@ class Refused extends Error {
   }
 }
 
-// The frame's commands. env: {base, version, caches, fetcher, activated,
-// importRuntime, storage}. activated() says whether the learner just acted.
+// The frame's commands. env: {base, version, runtime, caches, fetcher,
+// activated, importRuntime, storage, emit, missing, online, settle}.
+// activated() says whether the learner just acted. emit(event) sends an
+// event to every connected port. missing() lists the files the worker could
+// not get. settle() waits for late worker messages.
 export function commands(env) {
   const {base, version} = env;
   const name = cacheName(base);
   const open = () => env.caches.open(name);
   let running = null, queue = Promise.resolve();
-  const exists = async () => (await env.caches.keys()).includes(name);
-  async function saved() {
-    if (!await exists()) return {saved: 'none'};
+  const exists = async (cache = name) => (await env.caches.keys()).includes(cache);
+  const settings = async () => (await exists(SETTINGS)) ? env.caches.open(SETTINGS) : null;
+  async function keeping() {
+    const hit = await (await settings())?.match(keepKey(base));
+    return !hit || (await hit.json().catch(() => ({}))).on !== false;
+  }
+  // saved: none until the learner asks for a save; then partial until every
+  // file is present, then complete. kept: what this version's cache holds,
+  // from visits and saves alike. A copy kept from visits is never "saved".
+  async function state() {
+    if (!await exists()) return {saved: 'none', kept: {files: 0, bytes: 0}};
     const cache = await open();
     const manifest = await savedManifest(base, version, cache);
-    if (!manifest) return {saved: 'none'};
-    return {saved: await present(base, manifest, cache) ? 'complete' : 'partial', manifest, cache};
+    if (!manifest) return {saved: 'none', kept: {files: 0, bytes: 0}, cache};
+    const kept = await held(base, manifest, cache);
+    const asked = Boolean(await cache.match(consentKey(base)));
+    const saved = !asked ? 'none' : kept.files === manifest.files.length ? 'complete' : 'partial';
+    return {saved, kept, manifest, cache};
+  }
+  // Another version of this runtime on this site: its folder and cache name.
+  function other(v) {
+    if (typeof v !== 'string' || !VERSION_FORM.test(v)) throw new Refused('bad-version', 'Unexpected version.');
+    const folder = new URL('../' + v + '/', base).href;
+    return {version: v, base: folder, cache: cacheName(folder)};
+  }
+  // Stop the runtime after a failure it did not ask for, and tell the course.
+  // The worker's message about a missing file may come just after the
+  // failure, so the report waits a moment (env.settle) for it.
+  async function crash(error) {
+    if (!running) return;
+    const {guest, owner, reject} = running;
+    running.crashing = true;
+    running = null;
+    owner.abort();
+    guest.close().catch(() => {});
+    await env.settle?.();
+    const report = crashed(error, env.missing?.() ?? [], env.online?.() ?? true);
+    reject(new Refused(report.code, report.error, report.detail));
+    env.emit?.({event: 'crash', ...report});
   }
   return {
     async hello() {
-      const {saved: state} = await saved();
-      return {runtime: env.runtime, version, base, saved: state};
+      const {saved, kept} = await state();
+      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc};
     },
-    status: () => readStatus(base, version, env.fetcher),
+    async status() {
+      const read = await readStatus(base, version, env.fetcher);
+      const cpu = running?.vm?.v86?.cpu;
+      const memory = running ? {guest: cpu?.memory_size?.[0] ?? null,
+        emulator: cpu?.wasm_memory?.buffer?.byteLength ?? null} : null;
+      return {...read, memory};
+    },
+    // What is kept for this version, the manifest's totals, and the other
+    // versions of runtimes on this site with what each holds.
+    async usage() {
+      const {saved, kept, manifest} = await state();
+      let total = manifest ? totals(manifest) : null;
+      if (!total) {
+        const read = await env.fetcher(new URL(MANIFEST, base).href, {cache: 'no-store', headers: {[SAVE_HEADER]: '1'}})
+          .catch(() => null);
+        if (read?.ok) total = totals(readManifest(await read.arrayBuffer(), version));
+      }
+      const others = [];
+      for (const cache of await env.caches.keys()) {
+        if (!cache.startsWith('runtime ') || cache === name || cache === SETTINGS) continue;
+        const folder = cache.slice('runtime '.length);
+        const v = new URL(folder).pathname.split('/').at(-2);
+        const opened = await env.caches.open(cache);
+        const theirs = await savedManifest(folder, v, opened).catch(() => null);
+        const row = theirs ? await held(folder, theirs, opened) : {files: (await opened.keys()).length, bytes: null};
+        others.push({version: v, base: folder, ...row});
+      }
+      return {version, saved, kept, total, keep: await keeping(), others};
+    },
     // Save, update to this version, or repair. Only on the learner's
-    // request, and never for a version the site does not host.
-    async save(_args, progress, user = false) {
-      if (!user && !env.activated()) throw new Refused('needs-user-action',
+    // request, and never for a version the site does not host. resume: true
+    // carries on a save the learner asked for earlier, without a new request.
+    async save({resume = false} = {}, progress, user = false) {
+      const asked = user || env.activated();
+      if (!asked && !(resume && (await state()).saved !== 'none')) throw new Refused('needs-user-action',
         'Saving needs the learner to ask for it: call save from a click, or use the button in the frame.');
       const status = await readStatus(base, version, env.fetcher);
       if (status.entry?.state !== 'hosted' || status.entry.withdrawn)
@@ -214,26 +327,39 @@ export function commands(env) {
       const response = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher});
       const manifestBytes = await response.arrayBuffer();
       const manifest = readManifest(manifestBytes, version);
-      const result = await save({base, manifestBytes, manifest, cache: await open(), fetcher: env.fetcher,
-        progress});
-      return {...result, persisted};
+      const cache = await open();
+      await cache.put(consentKey(base), new Response('{}', {headers: {'content-type': 'application/json'}}));
+      const result = await save({base, manifestBytes, manifest, cache, fetcher: env.fetcher, progress});
+      return {...result, persisted, resumed: !asked};
     },
     async verify() {
-      const {saved: state, manifest} = await saved();
-      if (state === 'none') return {saved: 'none'};
-      return {saved: state, ...await verify(base, manifest, await open())};
+      const {saved, manifest} = await state();
+      if (!manifest) return {saved: 'none'};
+      return {saved, ...await verify(base, manifest, await open())};
     },
-    async remove() {
-      if (!env.activated()) throw new Refused('needs-user-action', 'Removing the saved copy needs the learner to ask for it.');
-      return {removed: await env.caches.delete(name)};
+    // Remove this version's files, or another version's ({version}), on the
+    // learner's request. The keep setting stays as it is.
+    async remove({version: v} = {}) {
+      if (!env.activated()) throw new Refused('needs-user-action', 'Removing saved files needs the learner to ask for it.');
+      const target = v === undefined || v === version ? name : other(v).cache;
+      return {removed: await env.caches.delete(target)};
     },
-    // Start the runtime in this frame. A saved copy starts only if the site,
-    // when it can be read, has not withdrawn this version for a rights reason.
+    // Turn keeping as you go on or off for every version of this runtime.
+    async keep({on} = {}) {
+      if (typeof on !== 'boolean') throw new Refused('bad-request', 'keep needs on: true or false.');
+      const cache = await env.caches.open(SETTINGS);
+      await cache.put(keepKey(base), new Response(JSON.stringify({on}), {headers: {'content-type': 'application/json'}}));
+      return {keep: on};
+    },
+    // Start the runtime in this frame. Files this version's cache holds,
+    // kept or saved, start only if the site, when it can be read, has not
+    // withdrawn this version for a rights reason, and only if the start
+    // modules it holds match the manifest.
     async start() {
       if (running) return {version, restored: running.restored, already: true};
-      const {saved: state, manifest, cache} = await saved();
+      const {saved, kept, manifest, cache} = await state();
       let judged = null, checked = null;
-      if (state !== 'none') {
+      if (manifest) {
         judged = judge((await readStatus(base, version, env.fetcher)).entry);
         if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
         const started = Date.now();
@@ -244,15 +370,28 @@ export function commands(env) {
       }
       const runtime = await env.importRuntime();
       const owner = new AbortController();
-      let failure = null;
-      const {vm, guest, restored} = await runtime.launch(owner.signal, (e) => { failure = String(e?.message || e); });
-      running = {vm, guest, restored, owner};
-      return {version, restored, saved: state, status: judged, checked, fallback: failure};
+      let failure = null, admitted = false;
+      const fail = (e) => admitted ? void crash(e) : void (failure = String(e?.message || e));
+      const {vm, guest, restored} = await runtime.launch(owner.signal, fail);
+      let reject;
+      const ended = new Promise((_, no) => { reject = no; });
+      ended.catch(() => {});
+      running = {vm, guest, restored, owner, ended, reject};
+      admitted = true;
+      return {version, restored, saved, kept, status: judged, checked, fallback: failure};
     },
-    // Run a shell script in the guest. One at a time.
+    // Run a shell script in the guest. One at a time. A crash ends it.
     run({script, input = ''}) {
       if (!running) return Promise.reject(new Refused('not-started', 'Start the runtime first.'));
-      const job = queue.then(() => running.guest.run(String(script), String(input)));
+      const current = running;
+      const {guest, ended} = current;
+      // A crash stops the guest, which ends the run with "Stopped": give the
+      // crash's own reason instead.
+      const one = () => guest.run(String(script), String(input)).catch(async (error) => {
+        if (current.crashing) await ended;
+        throw error;
+      });
+      const job = queue.then(() => Promise.race([one(), ended]));
       queue = job.catch(() => {});
       return job;
     },
@@ -273,6 +412,7 @@ export function commands(env) {
 
 // Serve the commands on a MessagePort: {id, cmd, args} in, {id, ok, result}
 // or {id, ok: false, code, error} out, and {id, progress: [done, total]}.
+// Events have no id: {event: 'crash', code, error, detail}.
 export function serve(port, handlers) {
   port.onmessage = async ({data}) => {
     const {id, cmd, args} = data || {};
@@ -287,16 +427,39 @@ export function serve(port, handlers) {
   };
 }
 
+// Wait until the worker controls this page, so that the start's own
+// requests go through it and are kept. On a first visit the worker takes
+// control when it activates. Give up after a few seconds: the start then
+// works from the network, and the next visit keeps.
+export function controlled(container, ms = 4000) {
+  if (container.controller) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    container.addEventListener('controllerchange', () => { clearTimeout(timer); resolve(true); }, {once: true});
+  });
+}
+
 function page() {
   const base = new URL('./', import.meta.url).href;
   const version = new URL(base).pathname.split('/').at(-2);
   const runtimeName = new URL(base).pathname.split('/').at(-3);
   const ready = navigator.serviceWorker.register('sw.js', {scope: './'}).then(() => navigator.serviceWorker.ready);
+  const ports = new Set();
+  const missing = [];
+  navigator.serviceWorker.addEventListener('message', ({data}) => {
+    if (data?.type === 'runtime-missing' && typeof data.path === 'string' && !missing.includes(data.path))
+      missing.push(data.path);
+  });
   const handlers = commands({
     base, version, runtime: runtimeName, caches, storage: navigator.storage, fetcher: (...a) => fetch(...a),
     activated: () => navigator.userActivation ? navigator.userActivation.isActive : false,
+    emit: (event) => { for (const port of ports) port.postMessage(event); },
+    missing: () => missing.slice(),
+    online: () => navigator.onLine,
+    settle: () => new Promise((resolve) => setTimeout(resolve, 500)),
     importRuntime: async () => {
       await ready;
+      await controlled(navigator.serviceWorker);
       return import(new URL('runtime.mjs', base).href);
     },
   });
@@ -304,13 +467,14 @@ function page() {
   const state = document.getElementById('state');
   const show = (text) => { state.textContent = text; };
   handlers.hello().then(({saved}) => show(saved === 'complete' ? 'Saved for offline use.' :
-    saved === 'partial' ? 'The saved copy is incomplete. Save again to repair it.' : 'Not saved for offline use.'));
+    saved === 'partial' ? 'The saved copy is incomplete. Save again to finish it.' : 'Not saved for offline use.'));
   button.addEventListener('click', async () => {
     button.disabled = true;
     try {
       await ready;
       const result = await handlers.save({}, (done, total) => show(`Saving: ${done} of ${total} files.`), true);
       show(result.complete ? 'Saved for offline use, and every file checked.' :
+        result.code === 'quota' ? 'Saving stopped: not enough storage on this device.' :
         `Saving stopped: ${result.errorCount} files failed. Save again to repair the copy.`);
     } catch (error) {
       show(String(error?.message || error));
@@ -322,6 +486,7 @@ function page() {
     // Only the embedding page, or this page when it is not framed, may connect.
     if (event.origin !== location.origin || event.source !== parent || event.data?.type !== 'connect' ||
         !event.ports[0]) return;
+    ports.add(event.ports[0]);
     serve(event.ports[0], handlers);
     event.ports[0].postMessage({id: 0, ok: true, result: {connected: true, version}});
   });

@@ -2,16 +2,19 @@
 
 The runtime saves itself for offline use (runtime release contract,
 section 3, "Offline copies": option C, with the offline archive as a plain
-link). These files do that. They are this repository's own, under the MIT
+link). These files do that. From v0.2.0-rc.2 the worker also keeps the
+files a visit fetches ("keep as you go", owner decision of 2026-12-21).
+That needs the contract amendment for keep as you go on shared before
+this version is released. They are this repository's own, under the MIT
 licence in `LICENSE`. None is copied from another repository, so
 `copies.txt` has no row for them.
 
 | File | Served as | What it does |
 | --- | --- | --- |
-| `sw.js` | `sw.js`, copied | The runtime's service worker. Its scope is the version folder. It answers a request from the saved copy when the copy has the file, and sends the rest to the network. The folder address itself answers with the saved `index.html`, the notices page. It never saves anything, and never sees `status.json`, which is outside its scope. |
+| `sw.js` | `sw.js`, copied | The runtime's service worker. Its scope is the version folder. It answers a request from the version's cache when the cache has the file, and sends the rest to the network. It keeps a copy of a network answer whose decoded bytes match the manifest (below, "Keeping as you go"). The folder address itself answers with the kept `index.html`, the notices page. It never sees `status.json`, which is outside its scope. |
 | `frame.html` | `frame.html`, filled in | The page a course loads in a same-origin frame to start the runtime. It shows the runtime name and version and a link to the notices page as static HTML. Beside its save button it offers the source files, with size and SHA-256, the offline archive, the release page and the reporting route as plain links. The archive holds `frame.html`, so `frame.html` cannot give the archive's own size and SHA-256. It says that the release page lists them. |
 | `frame.mjs` | `frame.mjs`, copied | The frame's module. It registers the worker, saves and checks the copy, reads `status.json`, starts the runtime and runs commands for the course. |
-| none | `offline-manifest.json` | Written by `tools/release/offline_files.py`: path, size and SHA-256 of every file in the version folder except itself. |
+| none | `offline-manifest.json` | Written by `tools/release/offline_files.py`: path, size and SHA-256 of every file in the version folder except itself, and `notices`, the files the worker keeps first. |
 
 `check.cjs` and `offline.test.mjs` are checks, never served.
 
@@ -29,18 +32,49 @@ has a row for each. `offline_files.check` fails the build and the release
 check unless the manifest's rows equal the inventory's other Pages rows,
 every notice and licence row among them (rule 8).
 
+## Keeping as you go
+
+- When the runtime fetches a file of this version from the network, the
+  worker keeps a copy in the version's cache. It keeps it only if the
+  answer is a same-origin answer with no redirect and no query, and its
+  decoded bytes have the size and SHA-256 the manifest lists. The page
+  gets the network answer either way.
+- When it is installed, and after the first file it keeps, the worker
+  also keeps the manifest, `frame.html`, `frame.mjs` and the files the
+  manifest's `notices` names: the notices page, `terms.html` and each
+  licence text in `release/licences.json` (17 files, about 0.34 MB, owner
+  decision 13). So kept files carry their notices offline.
+- It downloads nothing else. The full save stays the learner's choice.
+- A quota error or a changed file drops that copy only.
+- The learner can turn keeping off (`keep({on: false})`). The mark is in
+  the cache `runtime settings`, one for every version of this runtime, so
+  removing a version's files does not turn keeping back on. With keeping
+  off, the worker makes no cache.
+- When a file cannot be fetched because the network failed, the worker
+  tells the frame which file. If Linux then stops, the frame says in plain
+  words that a file is not on this device, and sends a `crash` event.
+- Kept files are never called saved. `saved` stays `none` until the
+  learner asks for a save.
+- The frame waits up to 4 seconds for its worker to control it before it
+  imports the runtime, so that a first visit's own requests are kept.
+
 ## The save
 
 - It starts only on the learner's request: the frame's button, or a
   `save` command sent while the course page has a fresh user action, as
   `navigator.userActivation` reports it. Where a browser does not report
   it, the course shows the frame's button.
+- A save the learner asked for writes a consent mark in the version's
+  cache. `save({resume: true})` carries it on later without a new user
+  action, for example after the tab was closed. Without the mark it is
+  refused.
+- It stops at the first quota error and returns `code: 'quota'`.
 - It first reads `../status.json` from the network, and refuses unless
   this version is hosted and not withdrawn. So a repair or an update never
   fetches a retired or suspended version.
 - It asks for persistent storage, and goes on whatever the answer.
 - It stores the manifest, then every file it lists in one cache for the
-  version folder. Each file is fetched with `cache: 'no-store'` and the
+  version folder, the same cache the worker keeps into. Each file is fetched with `cache: 'no-store'` and the
   `x-runtime-save` header, which the worker leaves to the network. Its
   decoded bytes must have the listed size and SHA-256. Content-Length is
   never used.
@@ -53,8 +87,9 @@ every notice and licence row among them (rule 8).
 ## The start
 
 `start` launches the runtime in the frame, so the worker sees every
-request. Without a saved copy it starts from the network. With one, and
-online, it first reads `status.json`:
+request. With nothing kept it starts from the network. When the
+version's cache holds files, kept or saved, and the page is online, it
+first reads `status.json`:
 
 - withdrawn for a rights reason: it refuses, with the notice;
 - suspended, or retired for another reason: it starts, and returns the
@@ -70,10 +105,11 @@ delete or change saved files. Removal is only on the learner's request.
 What is checked, and when:
 
 - `save` and `verify` check the size and SHA-256 of every saved file.
-- Before a start from a saved copy, the frame checks that every file is
-  present. It then checks the SHA-256 of the six modules the start
-  imports (`START_MODULES`) against the saved manifest, and refuses with
-  `damaged` if one differs. These are a few small files.
+- Before a start with kept or saved files, the frame checks the SHA-256
+  of the six modules the start imports (`START_MODULES`) that the cache
+  holds against the saved manifest, and refuses with `damaged` if one
+  differs. These are a few small files. A module the cache lacks comes
+  from the network.
 - The loader checks the SHA-256 of every other file it fetches against
   `profile-data.mjs`, snapshot included.
 - `sw.js` and `frame.mjs` are not checked at a start, because they are
@@ -102,16 +138,22 @@ nothing anywhere. Nothing more is done about it for now.
 A course page on the same origin sends `{type: 'connect'}` with a
 `MessagePort` to the frame window. Then each message `{id, cmd, args}`
 gets `{id, ok: true, result}`, or `{id, ok: false, code, error}`, and a
-save sends `{id, progress: [done, total]}` as it goes.
+save sends `{id, progress: [done, total]}` as it goes. Events have no
+`id`: `{event: 'crash', code, error, detail}` when Linux stops by itself
+after a start. `code` is `offline-missing` when a file was not on the
+device and the network failed (`detail.missing` names it), else `crash`.
+A waiting `run` ends with the same code and message.
 
 | Command | Result |
 | --- | --- |
-| `hello` | runtime, version, address, and `saved`: `none`, `partial` or `complete` |
-| `status` | this version's row of `status.json`, or `reachable: false` |
-| `save` | counts of reused, fetched and replaced files, `complete`, errors |
-| `verify` | every saved file read back and checked |
-| `remove` | deletes this version's saved copy, on the learner's request |
-| `start` | `restored`, `saved`, and what `status.json` said |
+| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true` |
+| `status` | this version's row of `status.json`, or `reachable: false`; `memory`: the guest's memory and the emulator's WebAssembly memory in bytes while Linux runs, else `null` |
+| `usage` | `kept` and `total` (files and bytes) for this version, `saved`, `keep`, and `others`: every other runtime version's cache on this site, with what it holds |
+| `save` | counts of reused, fetched and replaced files, `complete`, errors, `code: 'quota'` when the device was full, `resumed`. Args: `{resume: true}` |
+| `verify` | every kept or saved file read back and checked |
+| `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. |
+| `keep` | `{on: true or false}`: keep as you go, for every version of this runtime |
+| `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err` |
 | `stop` | stops the runtime |
 | `estimate` | storage usage, quota and whether it is persistent |
@@ -124,5 +166,13 @@ CHROMIUM=$(command -v google-chrome) node offline/check.cjs OUT/site v0.2.0-rc.1
 ```
 
 `check.cjs` needs a `make.py` output and Playwright from `tools/capture`
-(`npm ci` there). It saves through the button, refuses every request,
-reloads, and starts the runtime and runs GCC from the saved copy.
+(`npm ci` there). In order, it:
+
+1. starts Linux on a first visit, builds with GCC and TinyCC, and checks
+   that the worker kept what it fetched, the 17 notice files among them;
+2. reloads online and checks that no runtime file reached the server;
+3. refuses every request, reloads, and builds with GCC and TinyCC from the
+   kept files; then runs `gdb`, which needs files never kept, and checks
+   the plain message and the `crash` event;
+4. saves through the button, resumes without a user action, refuses every
+   request, reloads, and starts and runs GCC from the saved copy.

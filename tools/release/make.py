@@ -102,9 +102,9 @@ def make(tree, build, base_source, v, commit, pin, size, output, s=None, p=None,
     comps, _ = inv.components(policy, texts, names)
     index.write_text(notices.page(s, v, commit, comps, texts, policy['sources'], built))
     common.write_sums(folder)
-    offline_files.manifest(folder, s, v)
+    offline_files.manifest(folder, s, v, texts)
     data, sums = inv.build(folder, out_sources, v, commit, s, p)
-    offline_files.check(folder, data, s)
+    offline_files.check(folder, data, s, texts)
     release = output/'release'
     inventory_sha = inv.write(data, sums, release)
     offline = archive.build(folder, out_sources, release, release/archive.name(s, v), s)

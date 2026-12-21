@@ -11,7 +11,10 @@ page is written, and manifest() last, over the final folder:
   page, and the source files, the offline archive, the release page and the
   reporting route as plain links beside the save control;
 - offline-manifest.json: path, size and SHA-256 of every file in the
-  folder except itself.
+  folder except itself, and `notices`: the files the worker keeps first,
+  so that files kept from visits carry their notices (owner decision 13,
+  2026-12-21). They are the notices page, terms.html and each licence text
+  that licences.json names, once.
 
 The folder's SHA256SUMS is written before the manifest, so it lists every
 file except itself and the manifest. The manifest lists SHA256SUMS. The
@@ -32,6 +35,9 @@ FRAME = 'frame.html'
 MANIFEST = 'offline-manifest.json'
 NAMES = (*COPIED, FRAME, MANIFEST)
 PLACEHOLDERS = ('runtime', 'version', 'sources', 'archive', 'release', 'report')
+# Kept first, before any licence text. terms.html is the RC.4 page that lists
+# the licence texts; a test tree may lack it.
+FIRST_NOTICES = ('index.html', 'terms.html')
 
 
 def e(text):
@@ -77,23 +83,38 @@ def rows(folder):
             for n in common.tree_files(folder) if n != MANIFEST]
 
 
-def manifest(folder, s, v):
-    """Write offline-manifest.json over the final folder. Return its SHA-256."""
+def notices(folder, texts):
+    """The files the worker keeps first: the notices page, terms.html, and each licence text once."""
+    folder = Path(folder)
+    names = [n for n in FIRST_NOTICES if (folder/n).is_file()]
+    require('index.html' in names, 'The version folder has no notices page')
+    for text in sorted(set(texts.values())):
+        require((folder/text).is_file(), 'No licence text ' + text)
+        if text not in names:
+            names.append(text)
+    return names
+
+
+def manifest(folder, s, v, texts):
+    """Write offline-manifest.json over the final folder. Return its SHA-256. texts: licences.json's texts."""
     folder = Path(folder)
     require(not (folder/MANIFEST).exists(), MANIFEST + ' exists')
-    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder)))
+    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder), notices=notices(folder, texts)))
     (folder/MANIFEST).write_bytes(data)
     return hashlib.sha256(data).hexdigest()
 
 
-def check(folder, inventory, s):
-    """Rule 8 and the manifest's rows: every Pages row but its own, every notice and licence row among them."""
+def check(folder, inventory, s, texts):
+    """Rule 8 and the manifest's rows: every Pages row but its own, every notice and licence row among them.
+
+    Also the notices kept first: exactly notices() of the folder."""
     folder = Path(folder)
     v = inventory['version']
     prefix = common.pages_prefix(s, v)
     data = json.loads((folder/MANIFEST).read_bytes())
-    require(set(data) == {'runtime', 'version', 'files'} and data['runtime'] == s['runtime'] and data['version'] == v,
-            'Unexpected ' + MANIFEST)
+    require(set(data) == {'runtime', 'version', 'files', 'notices'} and data['runtime'] == s['runtime']
+            and data['version'] == v, 'Unexpected ' + MANIFEST)
+    require(data['notices'] == notices(folder, texts), MANIFEST + ' does not name the notices to keep first')
     listed = {r['path']: (r['size'], r['sha256']) for r in data['files']}
     require(len(listed) == len(data['files']), 'Repeated row in ' + MANIFEST)
     pages = {r['path'][len(prefix):]: r for r in inventory['files'] if 'path' in r}
