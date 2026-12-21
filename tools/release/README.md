@@ -76,3 +76,56 @@ python3 -B -m unittest discover -s tools/release
 
 The unit tests use small fixtures and the file names of a real sealed
 tree in `testdata/tree-names.txt`.
+
+## Release workflows
+
+- `pipeline.py` runs the jobs of `release.yml`: `plan`, `artifact`,
+  `snapshot`, `record`, `stage` and `publish`. It finds the capture
+  artifact named `snapshot` on the run that `expect.snapshot` in the
+  manifest names, and fails closed on anything unexpected. It refuses:
+  - a change since the capture under `runtime/`, `tools/base/`,
+    `tools/capture/`, `tools/supplement/`, `release/site.json` or
+    `capture.yml`, `.md` files included. These are `SOURCE` in
+    `tools/capture/capture.cjs`. The build job also compares each path's
+    git object with the one `capture.json` names;
+  - a report whose `digest` names another snapshot, run or commit, whose
+    `scan` is not clean, whose source list lacks the pinned supplement
+    source of that run, the base source, the repository, the notices or
+    the licence texts, or whose run does not keep the source
+    (`source_retention_days`) longer than the snapshot
+    (`retention_days`);
+  - an artifact that expires within 6 hours, or a snapshot whose
+    `retention_days` from the capture end within 6 hours. A capture on
+    `main` keeps it 89 days.
+- The build carries the snapshot into the tree with
+  `tools/capture/carry.cjs`, the step the capture workflow ran on its own
+  upload. It refuses a runtime tree or a sealed tree that differs from
+  the capture report.
+- `hosting.py` builds and checks the Pages site: `plan`, `build`,
+  `check` and the hosting check's `sources`.
+- `watch.py` acts on the hosting check: `gate` and `report`.
+
+Release notes live in `release/notes/`. Placeholders such as
+`{{files}}` and `{{inventory_sha256}}` are filled from the built files,
+and `{{snapshot_run}}`, `{{snapshot_url}}` and `{{snapshot_sha256}}` from
+`expect.snapshot`.
+The notes must keep both warnings.
+
+## The reviewed capture
+
+The licensing review passed run 50736230891 of the capture workflow, on
+`main` at commit `bcbc813`. The release pull request pins it in
+`release/manifest.json`:
+
+```json
+"expect": {"snapshot": {"run": 50736230891, "size": 25346888,
+  "sha256": "cdb26e5cfd5dd493db1356cf677db20abff4ddc31ff0ce392a872db0f5eeada5"}}
+```
+
+Its `snapshot` artifact expires on 2027-03-20 at 05:37 UTC, so the
+release must start before 2027-03-19 at 23:34 UTC. After that, or after
+any change under the capture paths, capture again and review the new
+snapshot.
+
+The tests use a fake GitHub API and a local server. They cannot prove a
+real publication, attestation or Pages deploy.

@@ -3,8 +3,9 @@
 
 The runtime release contract on shared main defines these files:
 release/manifest.json, release/hosted.json and release/suspended.json.
-This check reads only the files. It does not ask GitHub whether a version
-is published.
+release/rights.json records versions withdrawn for a rights reason. This
+check reads only the files. It does not ask GitHub whether a version is
+published.
 """
 import json
 from pathlib import Path
@@ -20,9 +21,13 @@ TAG_LIMIT = 64
 MANIFEST_LIMIT = 100_000
 HOSTED_LIMIT = 2
 NOTES = re.compile(r'notes/[A-Za-z0-9_-][A-Za-z0-9._-]*\.md')
-# The contract keeps `expect` but names no pins for a runtime yet. The build
-# change that adds them also adds their names here.
-EXPECT = frozenset()
+# Pins the release build must meet. snapshot is the reviewed capture: the run
+# of the capture workflow that keeps it as an artifact, and the SHA-256 and
+# size of its prepared.gz (owner decision 5 on pull request #3). The release
+# workflow refuses a manifest without it.
+EXPECT = frozenset({'snapshot'})
+DIGEST = re.compile('[0-9a-f]{64}')
+NOTICE_LIMIT = 300
 
 
 def require(condition, message):
@@ -79,6 +84,13 @@ def manifest(raw, release):
             'Unexpected notes path. Use notes/<name>.md beside manifest.json.')
     expect = m.get('expect', {})
     require(isinstance(expect, dict) and set(expect) <= EXPECT, 'Unexpected pins in expect')
+    if 'snapshot' in expect:
+        snap = expect['snapshot']
+        require(isinstance(snap, dict) and set(snap) == {'run', 'sha256', 'size'}
+                and type(snap['run']) is int and snap['run'] > 0
+                and isinstance(snap['sha256'], str) and DIGEST.fullmatch(snap['sha256'])
+                and type(snap['size']) is int and snap['size'] > 0,
+                'Unexpected pins in expect: snapshot needs run, sha256 and size')
     return m
 
 
@@ -90,11 +102,29 @@ def suspended(raw):
     return versions(parse(raw, 'suspended.json'), 'suspended')
 
 
+def rights(raw, serve, held):
+    """Versions withdrawn for a rights reason, each with a short notice for status.json.
+
+    Only the owner's recorded decision in an incident sets this mark. Such a
+    version is never served: it must be suspended or not hosted.
+    """
+    data = parse(raw, 'rights.json')
+    require(isinstance(data, dict) and set(data) == {'withdrawn'} and isinstance(data['withdrawn'], dict),
+            'Expected {"withdrawn": {...}}')
+    for v, notice in data['withdrawn'].items():
+        version(v)
+        require(isinstance(notice, str) and notice.strip() == notice and 0 < len(notice) <= NOTICE_LIMIT
+                and '\n' not in notice, f'Unexpected notice for {v}')
+        require(v not in serve or v in held, f'{v} is withdrawn for a rights reason but still hosted')
+    return data['withdrawn']
+
+
 def check(root=ROOT):
     release = root/'release'
     m = manifest((release/'manifest.json').read_bytes(), release)
     serve = hosted((release/'hosted.json').read_bytes())
     held = suspended((release/'suspended.json').read_bytes())
+    rights((release/'rights.json').read_bytes(), serve, held)
     return m, serve, held
 
 

@@ -50,9 +50,10 @@ points at them. If they disagree with it, they win.
 
 | File | Idle form | Meaning |
 | --- | --- | --- |
-| `release/manifest.json` | `null` | The next release: `version`, `title`, `notes` and optional `expect`. |
+| `release/manifest.json` | `null` | The next release: `version`, `title`, `notes` and `expect.snapshot`, the reviewed snapshot's capture run, SHA-256 and size. |
 | `release/hosted.json` | `{"hosted": []}` | The versions Pages must serve, at most two. |
 | `release/suspended.json` | `{"suspended": []}` | Versions whose binary is suspended. Every deploy leaves them out. |
+| `release/rights.json` | `{"withdrawn": {}}` | Versions withdrawn for a rights reason, each with a short notice for `status.json`. Only the owner's recorded decision in an incident sets one. Such a version is never hosted unless suspended. |
 
 These files are policy, not state:
 
@@ -162,3 +163,38 @@ snapshot's SHA-256 and size are inputs. The tree must hold exactly that
 snapshot. See its [README](tools/release/README.md). It writes only into
 its output folder. Never change `components.json` or `licences.json` to
 make a check pass. They record what the licensing review accepted.
+
+## Release, Pages and the hosting check
+
+Three workflows run the release. Each job has only the permissions in
+the contract's table, and every action is pinned by commit.
+
+- [Release](.github/workflows/release.yml) runs after `Checks` passes on
+  a push to `main`. `pipeline.py plan` does nothing when the manifest is
+  null. Otherwise it finds the capture run that `expect.snapshot` names.
+  The run must be `capture.yml` on `main` and have passed, and no file
+  under the capture paths, `.md` files included, may have changed since.
+  Its artifact `snapshot` must hold the reviewed `prepared.gz`, and its
+  report must show a clean scan, the pinned supplement source and a
+  source kept longer than the snapshot. A release must start at least 6
+  hours before the snapshot artifact expires: 89 days after a capture on
+  `main`. The build assembles the base, rebuilds the supplement, carries
+  that snapshot into the tree with `tools/capture/carry.cjs` without
+  capturing again, and runs `make.py`. The publish job
+  attests every file, publishes them together as a prerelease and checks
+  every anonymous download. On a definite failure it removes only the
+  offline archive. Source files stay.
+- [Pages](.github/workflows/pages.yml) runs after `Release` passes.
+  `hosting.py` deploys every version that `hosted.json` lists and
+  `suspended.json` does not, from its own release, after checking every
+  source file. It writes `status.json` and `index.html` at the root, then
+  checks the decoded bytes of every row for up to 15 minutes. Run it by
+  hand with versions to take down for a removal-only deploy.
+- [Hosting check](.github/workflows/weekly.yml) runs weekly, and hourly
+  while its issue is open. A definite failure of a hosted version, or 24
+  hours of transient failures, starts a removal-only deploy.
+  `watch.py` opens, updates and closes the issue.
+
+Record a removal-only suspension in `suspended.json` by pull request.
+Only that pull request, or one that clears it, changes what a normal
+deploy serves for that version.
