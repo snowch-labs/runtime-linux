@@ -14,10 +14,12 @@ const MODULES = Object.fromEntries(frame.START_MODULES.map((name) => [name, 'mod
 const FILES = {...MODULES, 'loader.mjs': 'loader', 'prepared.gz': 'state'.repeat(100), 'index.html': '<p>notices',
   'licences/MIT': 'mit', 'SHA256SUMS': 'sums', 'frame.html': '<p>frame', 'frame.mjs': 'frame module'};
 const COUNT = Object.keys(FILES).length;
-const NOTICES = ['index.html', 'licences/MIT'];
+// The notice and licence rows, which the worker keeps before any other file.
+const NOTICES = ['index.html', 'licences/MIT', 'SHA256SUMS'];
+const kindOf = (path) => path.startsWith('licences/') ? 'licence' : NOTICES.includes(path) ? 'notice' : 'runtime';
 const manifestOf = (files) => ({runtime: 'runtime-linux', version: VERSION,
-  files: Object.entries(files).map(([path, text]) => ({path, size: Buffer.byteLength(text), sha256: sha(text)})),
-  notices: NOTICES.filter((n) => n in files)});
+  files: Object.entries(files).map(([path, text]) => ({path, size: Buffer.byteLength(text), sha256: sha(text),
+    kind: kindOf(path)}))});
 const TOTAL = Object.values(FILES).reduce((n, t) => n + Buffer.byteLength(t), 0);
 const bytes = (value) => new TextEncoder().encode(JSON.stringify(value));
 
@@ -96,11 +98,13 @@ test('the manifest is checked before anything is saved', () => {
   const good = manifestOf(FILES);
   assert.equal(frame.readManifest(bytes(good), VERSION).files.length, COUNT);
   for (const bad of [{...good, version: 'v0.1.0'}, {...good, files: []},
-    {...good, files: [{path: '../x', size: 1, sha256: '0'.repeat(64)}]},
-    {...good, files: [{path: '/x', size: 1, sha256: '0'.repeat(64)}]},
-    {...good, files: [{path: frame.MANIFEST, size: 1, sha256: '0'.repeat(64)}]},
+    {...good, files: [{path: '../x', size: 1, sha256: '0'.repeat(64), kind: 'runtime'}]},
+    {...good, files: [{path: '/x', size: 1, sha256: '0'.repeat(64), kind: 'runtime'}]},
+    {...good, files: [{path: frame.MANIFEST, size: 1, sha256: '0'.repeat(64), kind: 'runtime'}]},
     {...good, files: [good.files[0], good.files[0]]},
-    {...good, files: [{path: 'x', size: '1', sha256: '0'.repeat(64)}]}])
+    {...good, files: [{path: 'x', size: '1', sha256: '0'.repeat(64), kind: 'runtime'}]},
+    {...good, files: [{path: 'x', size: 1, sha256: '0'.repeat(64)}]},
+    {...good, files: [{path: 'x', size: 1, sha256: '0'.repeat(64), kind: 'source'}]}])
     assert.throws(() => frame.readManifest(bytes(bad), VERSION), /Unexpected offline manifest/);
 });
 
@@ -247,9 +251,10 @@ function basic(body, init) {
 
 // Load sw.js as a classic worker script into a fake worker scope.
 // net(url, init) answers the network; it gets the files of FILES by default.
-function worker({caches = new FakeCaches(), files = FILES, net} = {}) {
+// httpCache: what the browser's HTTP cache holds (cache: 'only-if-cached').
+function worker({caches = new FakeCaches(), files = FILES, net, httpCache = ['frame.html', 'frame.mjs']} = {}) {
   const listeners = {};
-  const toNetwork = [], posted = [], waits = [];
+  const toNetwork = [], posted = [], waits = [], fromHttpCache = [];
   const manifest = bytes(manifestOf(files));
   const network = net ?? (async (url) => {
     const path = url.slice(BASE.length);
@@ -268,6 +273,12 @@ function worker({caches = new FakeCaches(), files = FILES, net} = {}) {
     ...scope, URL, Response, TextDecoder, crypto: globalThis.crypto,
     fetch: async (input, init = {}) => {
       const url = typeof input === 'string' ? input : input.url;
+      if (init.cache === 'only-if-cached') {
+        fromHttpCache.push(url);
+        const path = url.slice(BASE.length);
+        if (!httpCache.includes(path)) throw TypeError('not cached');
+        return basic(files[path]);
+      }
       toNetwork.push(url);
       return network(url, init);
     },
@@ -284,13 +295,8 @@ function worker({caches = new FakeCaches(), files = FILES, net} = {}) {
       await settle();
     }
   }
-  async function install() {
-    let done;
-    listeners.install({waitUntil: (p) => { done = p; }});
-    await done;
-  }
   const cache = () => caches.all.get(frame.cacheName(BASE));
-  return {listeners, request, install, toNetwork, posted, caches, cache};
+  return {listeners, request, toNetwork, fromHttpCache, posted, caches, cache};
 }
 
 test('the worker answers from the cache in its scope and nothing else', async () => {
@@ -310,16 +316,20 @@ test('the worker answers from the cache in its scope and nothing else', async ()
   let waited;
   w.listeners.activate({waitUntil: (p) => { waited = p; }});
   assert.equal(await waited, 'claimed');
+  assert.equal(w.listeners.install, undefined, 'nothing is fetched at install');
 });
 
 test('the worker keeps what the runtime fetches when it matches the manifest', async () => {
   const w = worker();
   assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
   const cache = w.cache();
-  // The manifest, the file, then once the frame's files and the notices.
+  // The manifest and every notice and licence row first, then the file, then
+  // the frame's files from the HTTP cache only.
   assert.deepEqual([...cache.map.keys()].sort(), [frame.MANIFEST, 'runtime.mjs', 'frame.html', 'frame.mjs',
     ...NOTICES].map((n) => BASE + n).sort());
-  assert.ok(w.toNetwork.filter((u) => u === BASE + frame.MANIFEST).length === 1);
+  assert.deepEqual(w.toNetwork.sort(), [frame.MANIFEST, 'runtime.mjs', ...NOTICES].map((n) => BASE + n).sort(),
+    'only the start\'s own file, the manifest and the notices came from the network');
+  assert.deepEqual(w.fromHttpCache.sort(), [BASE + 'frame.html', BASE + 'frame.mjs']);
   // A second request is answered from the cache, with no network.
   const before = w.toNetwork.length;
   assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
@@ -353,7 +363,6 @@ test('the worker keeps nothing that differs, and nothing when keeping is off', a
   await frame.commands({...env().env, caches}).keep({on: false});
   const off = worker({caches});
   assert.equal(await off.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
-  await off.install();
   assert.equal(off.cache(), undefined);
   assert.equal(off.toNetwork.includes(BASE + frame.MANIFEST), false);
 });
@@ -366,11 +375,23 @@ test('a full device drops the copy, never the answer', async () => {
   assert.deepEqual([...w.cache().map.keys()], [BASE + frame.MANIFEST]);
 });
 
-test('the worker keeps the notices when it is installed, and says which file it could not get', async () => {
-  const w = worker();
-  await w.install();
-  assert.deepEqual([...w.cache().map.keys()].sort(), [frame.MANIFEST, 'frame.html', 'frame.mjs', ...NOTICES]
-    .map((n) => BASE + n).sort());
+test('the worker keeps nothing more until every notice is kept, and says which file it could not get', async () => {
+  let broken = true;
+  const manifest = bytes(manifestOf(FILES));
+  const w = worker({net: async (url) => {
+    const path = url.slice(BASE.length);
+    if (path === frame.MANIFEST) return basic(manifest);
+    if (path === 'licences/MIT' && broken) return basic('changed licence');
+    return basic(FILES[path]);
+  }});
+  assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
+  const kept = [...w.cache().map.keys()];
+  assert.equal(kept.includes(BASE + 'runtime.mjs'), false, 'no binary is kept without its notices');
+  assert.equal(kept.includes(BASE + 'licences/MIT'), false);
+  broken = false;
+  await w.request(BASE + 'loader.mjs');
+  assert.ok(w.cache().map.has(BASE + 'loader.mjs'), 'keeping goes on once every notice is kept');
+  assert.ok(w.cache().map.has(BASE + 'licences/MIT'));
   const offline = worker({caches: w.caches, net: async () => { throw TypeError('Failed to fetch'); }});
   await assert.rejects(offline.request(BASE + 'c-dev/7.bin'), TypeError);
   assert.deepEqual(JSON.parse(JSON.stringify(offline.posted)),
@@ -497,4 +518,18 @@ test('the frame gives the same TinyCC command as the runtime', () => {
   assert.ok(block('../runtime/runtime.mjs').length > 100);
   assert.equal(block('./frame.mjs'), block('../runtime/runtime.mjs'));
   assert.match(frame.tinycc.command, /^\/tmp\/tiny\/tcc /);
+});
+
+test('kept files of a version withdrawn for a rights reason do not start, as a saved copy', async () => {
+  const t = env();
+  const w = worker({caches: t.caches});
+  await w.request(BASE + 'runtime.mjs');
+  assert.equal((await frame.commands(t.env).hello()).saved, 'none');
+  const withdrawn = {versions: {[VERSION]: {state: 'suspended', withdrawn: true, notice: 'Withdrawn for a rights reason.'}}};
+  await assert.rejects(frame.commands({...t.env, fetcher: site({status: withdrawn}).fetcher}).start(),
+    {code: 'withdrawn', message: 'Withdrawn for a rights reason.'});
+  assert.equal(t.launched, 0);
+  const warned = {versions: {[VERSION]: {state: 'suspended', reason: 'Source check failed.'}}};
+  const started = await frame.commands({...t.env, fetcher: site({status: warned}).fetcher}).start();
+  assert.deepEqual([started.status.warn, started.status.notice], [true, 'Source check failed.']);
 });

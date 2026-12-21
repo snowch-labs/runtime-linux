@@ -3,7 +3,8 @@
 // Every request is answered on 127.0.0.1, gzipped where the browser accepts
 // it, as Pages does. In order:
 // 1. keep as you go: a first visit starts Linux and builds with GCC and
-//    TinyCC; the worker keeps what it fetched, the notices among them;
+//    TinyCC; the worker keeps what it fetched, after every notice and
+//    licence file;
 // 2. a second visit online fetches no runtime file from the server;
 // 3. with every request refused, Linux starts and builds from the kept
 //    files; a command that needs a file not kept stops Linux with a plain
@@ -121,7 +122,8 @@ async function main([site, version]) {
   const base = `http://127.0.0.1:${port}/${folder}${version}/`;
   const prefix = `/${folder}${version}/`;
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM, args: ['--no-proxy-server']});
-  const report = {base, files: manifest.files.length, notices: manifest.notices.length};
+  const notices = manifest.files.filter((f) => f.kind === 'notice' || f.kind === 'licence').map((f) => f.path);
+  const report = {base, files: manifest.files.length, notices: notices.length};
   try {
     const page = await (await browser.newContext()).newPage();
     page.on('console', (m) => m.type() === 'error' && console.error('page:', m.text()));
@@ -145,7 +147,7 @@ async function main([site, version]) {
     assert.deepEqual(kept.total, {files: manifest.files.length,
       bytes: manifest.files.reduce((n, f) => n + f.size, 0)});
     const names = await page.evaluate(async (c) => (await (await caches.open(c)).keys()).map((r) => r.url), 'runtime ' + base);
-    for (const n of [...manifest.notices, 'frame.html', 'frame.mjs', 'prepared.gz', 'loader.mjs'])
+    for (const n of [...notices, 'frame.html', 'frame.mjs', 'prepared.gz', 'loader.mjs'])
       assert.ok(names.includes(base + n), 'kept ' + n);
 
     // 2. Second visit online: no runtime file comes from the server.

@@ -10,11 +10,10 @@ page is written, and manifest() last, over the final folder:
 - frame.html, with the runtime name and version, a link to the notices
   page, and the source files, the offline archive, the release page and the
   reporting route as plain links beside the save control;
-- offline-manifest.json: path, size and SHA-256 of every file in the
-  folder except itself, and `notices`: the files the worker keeps first,
-  so that files kept from visits carry their notices (owner decision 13,
-  2026-12-21). They are the notices page, terms.html and each licence text
-  that licences.json names, once.
+- offline-manifest.json: path, size, SHA-256 and inventory kind of every
+  file in the folder except itself. The kind lets the worker find the
+  notice and licence rows, which it keeps before any other file (contract
+  section 3, save rule 9). It cannot read inventory.json.
 
 The folder's SHA256SUMS is written before the manifest, so it lists every
 file except itself and the manifest. The manifest lists SHA256SUMS. The
@@ -35,9 +34,6 @@ FRAME = 'frame.html'
 MANIFEST = 'offline-manifest.json'
 NAMES = (*COPIED, FRAME, MANIFEST)
 PLACEHOLDERS = ('runtime', 'version', 'sources', 'archive', 'release', 'report')
-# Kept first, before any licence text. terms.html is the RC.4 page that lists
-# the licence texts; a test tree may lack it.
-FIRST_NOTICES = ('index.html', 'terms.html')
 
 
 def e(text):
@@ -77,49 +73,38 @@ def add(folder, s, v, built, policy_sources, archive_name, here=HERE):
     return {n: common.sha256_file(folder/n) for n in (*COPIED, FRAME)}
 
 
-def rows(folder):
+def rows(folder, kinds):
     folder = Path(folder)
-    return [dict(path=n, size=(folder/n).stat().st_size, sha256=common.sha256_file(folder/n))
-            for n in common.tree_files(folder) if n != MANIFEST]
+    names = [n for n in common.tree_files(folder) if n != MANIFEST]
+    require(all(n in kinds for n in names), 'A file has no inventory kind')
+    return [dict(path=n, size=(folder/n).stat().st_size, sha256=common.sha256_file(folder/n), kind=kinds[n])
+            for n in names]
 
 
-def notices(folder, texts):
-    """The files the worker keeps first: the notices page, terms.html, and each licence text once."""
-    folder = Path(folder)
-    names = [n for n in FIRST_NOTICES if (folder/n).is_file()]
-    require('index.html' in names, 'The version folder has no notices page')
-    for text in sorted(set(texts.values())):
-        require((folder/text).is_file(), 'No licence text ' + text)
-        if text not in names:
-            names.append(text)
-    return names
+def manifest(folder, s, v, kinds):
+    """Write offline-manifest.json over the final folder. Return its SHA-256.
 
-
-def manifest(folder, s, v, texts):
-    """Write offline-manifest.json over the final folder. Return its SHA-256. texts: licences.json's texts."""
+    kinds: name -> inventory kind, as inventory.components() gives it."""
     folder = Path(folder)
     require(not (folder/MANIFEST).exists(), MANIFEST + ' exists')
-    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder), notices=notices(folder, texts)))
+    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder, kinds)))
     (folder/MANIFEST).write_bytes(data)
     return hashlib.sha256(data).hexdigest()
 
 
-def check(folder, inventory, s, texts):
-    """Rule 8 and the manifest's rows: every Pages row but its own, every notice and licence row among them.
-
-    Also the notices kept first: exactly notices() of the folder."""
+def check(folder, inventory, s):
+    """Rule 8 and the manifest's rows: every Pages row but its own, every notice and licence row among them."""
     folder = Path(folder)
     v = inventory['version']
     prefix = common.pages_prefix(s, v)
     data = json.loads((folder/MANIFEST).read_bytes())
-    require(set(data) == {'runtime', 'version', 'files', 'notices'} and data['runtime'] == s['runtime']
-            and data['version'] == v, 'Unexpected ' + MANIFEST)
-    require(data['notices'] == notices(folder, texts), MANIFEST + ' does not name the notices to keep first')
-    listed = {r['path']: (r['size'], r['sha256']) for r in data['files']}
+    require(set(data) == {'runtime', 'version', 'files'} and data['runtime'] == s['runtime'] and data['version'] == v,
+            'Unexpected ' + MANIFEST)
+    listed = {r['path']: (r['size'], r['sha256'], r['kind']) for r in data['files']}
     require(len(listed) == len(data['files']), 'Repeated row in ' + MANIFEST)
     pages = {r['path'][len(prefix):]: r for r in inventory['files'] if 'path' in r}
     require(MANIFEST in pages, 'The inventory has no row for ' + MANIFEST)
-    want = {n: (r['size'], r['sha256']) for n, r in pages.items() if n != MANIFEST}
+    want = {n: (r['size'], r['sha256'], r['kind']) for n, r in pages.items() if n != MANIFEST}
     require(listed == want, MANIFEST + ' differs from the inventory\'s Pages rows')
     missing = [n for n, r in pages.items() if r['kind'] in ('notice', 'licence') and n not in listed]
     require(not missing, 'Rule 8: ' + MANIFEST + ' lacks notice or licence files: ' + ', '.join(missing[:5]))

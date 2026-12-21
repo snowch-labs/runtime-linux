@@ -5,14 +5,17 @@
 // It answers a request in its scope from this version's cache when the
 // cache holds that file. Otherwise it sends the request to the network,
 // and keeps a copy of the answer when the decoded bytes have the size and
-// SHA-256 that offline-manifest.json lists ("keep as you go"). It keeps
-// nothing else and downloads nothing extra, except, once, the manifest,
-// the frame's own two files and the notices the manifest names, so that a
-// kept copy carries its notices and licence texts. A learner can turn
-// keeping off (frame.mjs keep()). The full save stays frame.mjs's, on the
-// learner's request: its requests carry SAVE_HEADER, so they always reach
-// the network. The site's status.json is outside the scope, so this
-// worker never sees it and never stores it.
+// SHA-256 that offline-manifest.json lists ("keep as you go", contract
+// section 3, save rules 1 and 9). Before it keeps any other file of the
+// version, it keeps the manifest and every notice and licence row, each
+// checked; if one cannot be kept, it keeps nothing more of the version
+// until it can. Those are the only files it fetches that a start did not.
+// The frame's own two files load before this worker controls the frame; it
+// keeps them from the browser's HTTP cache only, never from the network.
+// A learner can turn keeping off (frame.mjs keep()). The full save stays
+// frame.mjs's, on the learner's request: its requests carry SAVE_HEADER, so
+// they always reach the network. The site's status.json is outside the
+// scope, so this worker never sees it and never stores it.
 'use strict';
 
 const SCOPE = new URL('./', self.location).href;
@@ -27,8 +30,10 @@ const SAFE = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._+\/-]+$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 // Loaded by the frame before this worker controls it.
 const FIRST = ['frame.html', 'frame.mjs'];
+const KINDS = ['runtime', 'notice', 'licence'];
+const NOTICE = ['notice', 'licence'];
 
-let rows = null, first = null;
+let rows = null, ready = null;
 
 const hex = (buffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, '0')).join('');
 async function matches(entry, buffer) {
@@ -42,9 +47,8 @@ async function keeping() {
   return !mark || (await mark.json().catch(() => ({}))).on !== false;
 }
 
-// The manifest's rows by URL, and the notices to keep first. Read from the
-// cache, or from the network once and then kept. The same checks as
-// readManifest() in frame.mjs.
+// The manifest's rows by URL. Read from the cache, or from the network once
+// and then kept. The same checks as readManifest() in frame.mjs.
 function manifest() {
   return rows ??= (async () => {
     const cache = await caches.open(CACHE);
@@ -57,27 +61,59 @@ function manifest() {
     if (m?.version !== VERSION || !Array.isArray(m.files)) throw Error('Unexpected offline manifest');
     const map = new Map();
     for (const f of m.files) {
-      if (!f || !SAFE.test(f.path) || !Number.isSafeInteger(f.size) || !DIGEST.test(f.sha256) || map.has(SCOPE + f.path))
+      if (!f || !SAFE.test(f.path) || !Number.isSafeInteger(f.size) || !DIGEST.test(f.sha256) ||
+          !KINDS.includes(f.kind) || map.has(SCOPE + f.path))
         throw Error('Unexpected offline manifest row');
       map.set(SCOPE + f.path, f);
     }
-    const notices = Array.isArray(m.notices) ? m.notices.filter((p) => map.has(SCOPE + p)) : [];
     if (fresh) await cache.put(MANIFEST, new Response(bytes, {headers: {'content-type': 'application/json'}}));
-    return {map, notices};
+    return map;
   })().catch((error) => { rows = null; throw error; });
+}
+
+// Store bytes that match their row. Throws on a mismatch or a full device.
+async function store(cache, url, entry, response) {
+  if (!response.ok || response.redirected || response.type !== 'basic') throw Error('Unexpected answer');
+  const buffer = await response.arrayBuffer();
+  if (!await matches(entry, buffer)) throw Error('Checksum mismatch');
+  await cache.put(url, new Response(buffer, {headers: {
+    'content-type': response.headers.get('content-type') || 'application/octet-stream', 'x-sha256': entry.sha256}}));
+}
+
+// Save rule 9: the manifest and every notice and licence row, each checked,
+// before any other file. Resolves true when all are kept. On a failure it
+// resolves false and tries again at the next file.
+function notices() {
+  return ready ??= (async () => {
+    const map = await manifest();
+    const cache = await caches.open(CACHE);
+    const todo = [];
+    for (const [url, entry] of map) if (NOTICE.includes(entry.kind) && !await cache.match(url)) todo.push([url, entry]);
+    let failed = false;
+    const lane = async () => {
+      while (todo.length && !failed) {
+        const [url, entry] = todo.shift();
+        try {
+          await store(cache, url, entry, await fetch(url, {cache: 'no-store', redirect: 'error',
+            headers: {[SAVE_HEADER]: '1'}}));
+        } catch {
+          failed = true;
+        }
+      }
+    };
+    await Promise.all(Array.from({length: 6}, lane));
+    if (failed) ready = null;
+    return !failed;
+  })().catch(() => { ready = null; return false; });
 }
 
 // Keep one response's bytes if they match the manifest. Never throws.
 async function keep(url, response) {
   try {
     if (!await keeping()) return false;
-    const entry = (await manifest()).map.get(url);
-    if (!entry || !response.ok || response.redirected || response.type !== 'basic') return false;
-    const buffer = await response.arrayBuffer();
-    if (!await matches(entry, buffer)) return false;
-    await (await caches.open(CACHE)).put(url, new Response(buffer, {headers: {
-      'content-type': response.headers.get('content-type') || 'application/octet-stream',
-      'x-sha256': entry.sha256}}));
+    const entry = (await manifest()).get(url);
+    if (!entry || !await notices()) return false;
+    await store(await caches.open(CACHE), url, entry, response);
     return true;
   } catch {
     // A full disk, a quota error or a changed file: the page still has its response.
@@ -85,25 +121,18 @@ async function keep(url, response) {
   }
 }
 
-// Once per worker: the frame's two files and the notices the manifest
-// names (the notices page, terms.html and the licence texts), when the
-// cache lacks them. Small, and only while keeping is on.
-function keepFirst() {
-  return first ??= (async () => {
-    if (!await keeping()) return void (first = null);
-    const {notices} = await manifest();
-    const cache = await caches.open(CACHE);
-    for (const name of [...FIRST, ...notices]) {
-      const url = SCOPE + name;
-      if (await cache.match(url)) continue;
-      const response = await fetch(url, {cache: 'no-store', redirect: 'error', headers: {[SAVE_HEADER]: '1'}})
-        .catch(() => Response.error());
-      await keep(url, response);
-    }
-  })().catch(() => { first = null; });
+// The frame's two files loaded before this worker controlled the frame.
+// Keep them from the browser's HTTP cache only: nothing is fetched for them.
+async function keepFrame() {
+  const cache = await caches.open(CACHE);
+  for (const name of FIRST) {
+    const url = SCOPE + name;
+    if (await cache.match(url)) continue;
+    const response = await fetch(url, {cache: 'only-if-cached', mode: 'same-origin', redirect: 'error'})
+      .catch(() => null);
+    if (response) await keep(url, response);
+  }
 }
-
-self.addEventListener('install', (event) => event.waitUntil(keepFirst()));
 
 // No skipWaiting: the bytes of a version folder never change, so a worker
 // never replaces another one in this scope.
@@ -138,6 +167,8 @@ async function answer(event, request, url) {
     throw error;
   }
   // Keep a copy while the page reads its own. The loader checks its copy too.
-  if (response.ok && !url.search) event.waitUntil(keep(path, response.clone()).then((kept) => kept && keepFirst()));
+  if (response.ok && !url.search) {
+    event.waitUntil(keep(path, response.clone()).then((kept) => kept && keepFrame()).catch(() => {}));
+  }
   return response;
 }

@@ -3,9 +3,8 @@
 The runtime saves itself for offline use (runtime release contract,
 section 3, "Offline copies": option C, with the offline archive as a plain
 link). These files do that. From v0.2.0-rc.2 the worker also keeps the
-files a visit fetches ("keep as you go", owner decision of 2026-12-21).
-That needs the contract amendment for keep as you go on shared before
-this version is released. They are this repository's own, under the MIT
+files a start fetches ("keep as you go": contract decision 46, save rules
+1 and 9 to 13, in the amendment on shared). They are this repository's own, under the MIT
 licence in `LICENSE`. None is copied from another repository, so
 `copies.txt` has no row for them.
 
@@ -14,7 +13,7 @@ licence in `LICENSE`. None is copied from another repository, so
 | `sw.js` | `sw.js`, copied | The runtime's service worker. Its scope is the version folder. It answers a request from the version's cache when the cache has the file, and sends the rest to the network. It keeps a copy of a network answer whose decoded bytes match the manifest (below, "Keeping as you go"). The folder address itself answers with the kept `index.html`, the notices page. It never sees `status.json`, which is outside its scope. |
 | `frame.html` | `frame.html`, filled in | The page a course loads in a same-origin frame to start the runtime. It shows the runtime name and version and a link to the notices page as static HTML. Beside its save button it offers the source files, with size and SHA-256, the offline archive, the release page and the reporting route as plain links. The archive holds `frame.html`, so `frame.html` cannot give the archive's own size and SHA-256. It says that the release page lists them. |
 | `frame.mjs` | `frame.mjs`, copied | The frame's module. It registers the worker, saves and checks the copy, reads `status.json`, starts the runtime and runs commands for the course. |
-| none | `offline-manifest.json` | Written by `tools/release/offline_files.py`: path, size and SHA-256 of every file in the version folder except itself, and `notices`, the files the worker keeps first. |
+| none | `offline-manifest.json` | Written by `tools/release/offline_files.py`: path, size, SHA-256 and inventory kind (`runtime`, `notice` or `licence`) of every file in the version folder except itself. The worker reads the kind to find the notice and licence rows. |
 
 `check.cjs` and `offline.test.mjs` are checks, never served.
 
@@ -39,12 +38,17 @@ every notice and licence row among them (rule 8).
   answer is a same-origin answer with no redirect and no query, and its
   decoded bytes have the size and SHA-256 the manifest lists. The page
   gets the network answer either way.
-- When it is installed, and after the first file it keeps, the worker
-  also keeps the manifest, `frame.html`, `frame.mjs` and the files the
-  manifest's `notices` names: the notices page, `terms.html` and each
-  licence text in `release/licences.json` (17 files, about 0.34 MB, owner
-  decision 13). So kept files carry their notices offline.
-- It downloads nothing else. The full save stays the learner's choice.
+- Before it keeps any other file of the version, it keeps the manifest
+  and every `notice` and `licence` row, each checked the same way (save
+  rule 9): 256 files, about 6.7 MB, in v0.2.0-rc.1. If one cannot be
+  kept, it keeps nothing more of the version, and tries again at the next
+  file. So no kept binary is in the browser without its notices.
+- `frame.html` and `frame.mjs` load before the worker controls the frame.
+  It keeps them from the browser's HTTP cache only
+  (`cache: 'only-if-cached'`), never from the network.
+- Those notices are the only files it fetches that a start did not. It
+  installs without fetching anything. The full save stays the learner's
+  choice.
 - A quota error or a changed file drops that copy only.
 - The learner can turn keeping off (`keep({on: false})`). The mark is in
   the cache `runtime settings`, one for every version of this runtime, so
@@ -169,7 +173,7 @@ CHROMIUM=$(command -v google-chrome) node offline/check.cjs OUT/site v0.2.0-rc.1
 (`npm ci` there). In order, it:
 
 1. starts Linux on a first visit, builds with GCC and TinyCC, and checks
-   that the worker kept what it fetched, the 17 notice files among them;
+   that the worker kept what it fetched, after every notice and licence file;
 2. reloads online and checks that no runtime file reached the server;
 3. refuses every request, reloads, and builds with GCC and TinyCC from the
    kept files; then runs `gdb`, which needs files never kept, and checks

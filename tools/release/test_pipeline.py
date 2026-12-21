@@ -350,7 +350,7 @@ class Built(Temp):
         self.m = good_manifest()
 
     def test_examine_and_render(self):
-        built = pipeline.examine(self.build, self.m, self.commit, fx.TEXTS)
+        built = pipeline.examine(self.build, self.m, self.commit)
         self.assertIn('runtime-linux-v0.2.0-rc.1-offline.tar', built)
         self.assertIn('supplement-source.tar', built)
         notes = pipeline.render(self.m, built, self.commit, NOTES)
@@ -365,14 +365,14 @@ class Built(Temp):
 
     def test_examine_refuses_another_commit_or_snapshot(self):
         with self.assertRaisesRegex(ValueError, 'another version or commit'):
-            pipeline.examine(self.build, self.m, 'c' * 40, fx.TEXTS)
+            pipeline.examine(self.build, self.m, 'c' * 40)
         m = good_manifest()
         m['expect']['snapshot'] = {**PIN, 'sha256': '0' * 64}
         with self.assertRaisesRegex(ValueError, 'not the reviewed one'):
-            pipeline.examine(self.build, m, self.commit, fx.TEXTS)
+            pipeline.examine(self.build, m, self.commit)
 
     def test_validate(self):
-        built = pipeline.examine(self.build, self.m, self.commit, fx.TEXTS)
+        built = pipeline.examine(self.build, self.m, self.commit)
         row = dict(tag_name='runtime-linux-v0.2.0-rc.1', target_commitish=self.commit, draft=False, prerelease=True,
                    name=self.m['title'], author={'login': pipeline.BOT}, body='b',
                    assets=[dict(name=n, state='uploaded', size=s, digest='sha256:' + p,
@@ -389,7 +389,7 @@ class Built(Temp):
         # The first release failed here: the real notes end with {{files}}, whose
         # rows end in a newline. GitHub keeps the body as sent, and validate()
         # compared it stripped with the unstripped notes.
-        built = pipeline.examine(self.build, self.m, self.commit, fx.TEXTS)
+        built = pipeline.examine(self.build, self.m, self.commit)
         m = {**self.m, 'notes': 'notes/v0.2.0-rc.1.md'}
         template = pipeline.notes_template(m)
         self.assertTrue(template.rstrip().endswith('{{files}}'))

@@ -466,14 +466,13 @@ class Release(Temp):
         self.assertLessEqual({n for n, r in pages.items() if r['kind'] in ('notice', 'licence')}, listed)
         self.assertIn('SHA256SUMS', listed)
         self.assertNotIn('status.json', ' '.join(listed))
-        # The notices the worker keeps first: the notices page, then each licence text once.
-        self.assertEqual(manifest['notices'][0], 'index.html')
-        self.assertEqual(set(manifest['notices']) - {'index.html', 'terms.html'}, set(fx.TEXTS.values()))
-        self.assertEqual(len(manifest['notices']), len(set(manifest['notices'])))
-        self.assertLessEqual(set(manifest['notices']), listed)
+        # Each row carries its inventory kind, so the worker can find the notice and licence rows.
+        self.assertEqual({r['path']: r['kind'] for r in manifest['files']},
+                         {n: r['kind'] for n, r in pages.items() if n != offline_files.MANIFEST})
+        self.assertIn('notice', {r['kind'] for r in manifest['files']})
         # SHA256SUMS was written before the manifest, so only the manifest lists both.
         self.assertNotIn(offline_files.MANIFEST, common.read_sums((folder/'SHA256SUMS').read_text()))
-        self.assertEqual(offline_files.check(folder, data, fx.SITE, fx.TEXTS), len(pages) - 1)
+        self.assertEqual(offline_files.check(folder, data, fx.SITE), len(pages) - 1)
         # The frame shows the version, links the notices page, and offers the source files and archive.
         page = (folder/offline_files.FRAME).read_text()
         self.assertIn('runtime-linux v0.2.0-rc.1', page)
@@ -500,28 +499,21 @@ class Release(Temp):
         data = common.read_json(out/'release'/'inventory.json')
         path = folder/offline_files.MANIFEST
         good = json.loads(path.read_bytes())
-        for change in ('first-notice', 'no-notices'):
-            m = json.loads(json.dumps(good))
-            if change == 'first-notice':
-                m['notices'] = m['notices'][:-1]
-            else:
-                del m['notices']
-            path.write_text(json.dumps(m))
-            with self.assertRaisesRegex(ValueError, 'notices to keep first|Unexpected offline-manifest'):
-                offline_files.check(folder, data, fx.SITE, fx.TEXTS)
-        for change in ('drop-licence', 'drop-notice', 'size'):
+        for change in ('drop-licence', 'drop-notice', 'size', 'kind'):
             m = json.loads(json.dumps(good))
             if change == 'drop-licence':
                 m['files'] = [r for r in m['files'] if r['path'] != 'licences/supplement/LGPL-2.1']
             elif change == 'drop-notice':
                 m['files'] = [r for r in m['files'] if r['path'] != 'notices/supplement/TinyCC-copyright']
+            elif change == 'kind':
+                next(r for r in m['files'] if r['kind'] == 'licence')['kind'] = 'runtime'
             else:
                 m['files'][0]['size'] += 1
             path.write_text(json.dumps(m))
             with self.assertRaisesRegex(ValueError, 'differs from the inventory'):
-                offline_files.check(folder, data, fx.SITE, fx.TEXTS)
+                offline_files.check(folder, data, fx.SITE)
         path.write_text(json.dumps(good))
-        offline_files.check(folder, data, fx.SITE, fx.TEXTS)
+        offline_files.check(folder, data, fx.SITE)
 
     def test_offline_files_are_outside_every_capture_path(self):
         names = [n for n in common.tree_files(offline_files.HERE)]

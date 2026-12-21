@@ -32,6 +32,7 @@ export const tinycc = Object.freeze({
 export const SAVE_HEADER = 'x-runtime-save';
 const SAFE = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._+\/-]+$/;
 const DIGEST = /^[0-9a-f]{64}$/;
+export const KINDS = ['runtime', 'notice', 'licence'];
 
 // The same name as CACHE in sw.js: one cache per version folder.
 export const cacheName = (base) => 'runtime ' + base;
@@ -44,21 +45,19 @@ export async function matches(entry, buffer) {
   return buffer.byteLength === entry.size && await sha256(buffer) === entry.sha256;
 }
 
-// The manifest's bytes: {runtime, version, files: [{path, size, sha256}],
-// notices: [path]}. notices names the files the worker keeps first: the
-// notices page, terms.html and the licence texts.
+// The manifest's bytes: {runtime, version, files: [{path, size, sha256,
+// kind}]}. kind is the inventory's: runtime, notice or licence. The worker
+// keeps every notice and licence row before any other file.
 export function readManifest(bytes, version) {
   const m = JSON.parse(new TextDecoder().decode(bytes));
   if (!m || m.version !== version || !Array.isArray(m.files) || !m.files.length) throw Error('Unexpected offline manifest');
   const seen = new Set();
   for (const f of m.files) {
     if (!f || typeof f.path !== 'string' || !SAFE.test(f.path) || f.path === MANIFEST || seen.has(f.path) ||
-        !Number.isSafeInteger(f.size) || f.size < 0 || !DIGEST.test(f.sha256))
+        !Number.isSafeInteger(f.size) || f.size < 0 || !DIGEST.test(f.sha256) || !KINDS.includes(f.kind))
       throw Error('Unexpected offline manifest row');
     seen.add(f.path);
   }
-  if (m.notices !== undefined && (!Array.isArray(m.notices) || !m.notices.every((p) => seen.has(p))))
-    throw Error('Unexpected offline manifest notices');
   return m;
 }
 

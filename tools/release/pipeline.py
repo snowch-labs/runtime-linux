@@ -392,10 +392,8 @@ def assets(out):
     return files
 
 
-def examine(out, m, sha, texts=None):
-    """Check the built files agree with themselves and the manifest. Return name -> [size, SHA-256].
-
-    texts: licences.json's texts; tests pass their fixture's."""
+def examine(out, m, sha):
+    """Check the built files agree with themselves and the manifest. Return name -> [size, SHA-256]."""
     out = Path(out)
     v = m['version']
     folder = out/'site'/common.pages_prefix(SITE, v)
@@ -411,7 +409,7 @@ def examine(out, m, sha, texts=None):
     require(set(files) == {r['url'].rsplit('/', 1)[1] for r in data['files'] if 'url' in r}
             | {'inventory.json', 'SHA256SUMS', archive.name(SITE, v)}, 'Unexpected set of release files')
     archive.check(release/archive.name(SITE, v), out/'sources', release, SITE)
-    offline_files.check(folder, data, SITE, inv.policy()[1] if texts is None else texts)
+    offline_files.check(folder, data, SITE)
     return {n: [p.stat().st_size, common.sha256_file(p)] for n, p in files.items()}
 
 
