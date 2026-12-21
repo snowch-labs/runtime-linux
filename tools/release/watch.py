@@ -109,7 +109,7 @@ def report(verdict, env, read=None, write=None):
 
 def missing():
     """No verdict at all, for example when the check job failed: a transient failure of every hosted version."""
-    hosted, suspended, _ = hosting.read_state()
+    hosted, suspended, _, _ = hosting.read_state()
     return {v: dict(hosted=True, definite=[], transient=['The check job did not finish'])
             for v in hosted if v not in suspended}
 

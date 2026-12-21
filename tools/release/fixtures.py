@@ -34,7 +34,7 @@ POLICY = {
          'files': ['base/*.bin', 'base.json'], 'notices': ['licences/notices/*'],
          'source': ['complete-corresponding-source.tar.gz']},
         {'name': 'modules', 'title': 'Modules', 'licences': ['MIT'],
-         'files': ['loader.mjs', 'runtime.mjs', 'profile-data.mjs'], 'optional': ['sw.js', 'frame.html'],
+         'files': ['loader.mjs', 'runtime.mjs', 'profile-data.mjs'], 'optional': ['sw.js', 'frame.html', 'frame.mjs', 'offline-manifest.json'],
          'notices': ['LICENSE'], 'source': ['runtime-linux-source.tar.gz']},
         {'name': 'supplement', 'title': 'TinyCC', 'requires_base': True, 'licences': ['LGPL-2.1-or-later'],
          'files': ['prepared.gz'], 'notices': ['licences/supplement/*', 'notices/supplement/*'],

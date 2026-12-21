@@ -54,6 +54,7 @@ points at them. If they disagree with it, they win.
 | `release/hosted.json` | `{"hosted": []}` | The versions Pages must serve, at most two. |
 | `release/suspended.json` | `{"suspended": []}` | Versions whose binary is suspended. Every deploy leaves them out. |
 | `release/rights.json` | `{"withdrawn": {}}` | Versions withdrawn for a rights reason, each with a short notice for `status.json`. Only the owner's recorded decision in an incident sets one. Such a version is never hosted unless suspended. |
+| `release/reasons.json` | `{"reasons": {}}` | Why a version is suspended or retired, for `status.json`: `reason`, and for a failed source check `correction` and `source`. A version with no row gets a default reason, and a retired one counts as replaced by a newer version. A saved offline copy shows the reason when online. |
 
 These files are policy, not state:
 
@@ -77,6 +78,8 @@ python3 -B -m unittest discover -s tools/checks
 python3 -B -m unittest discover -s tools/base
 python3 -B -m unittest discover -s tools/supplement
 python3 -B -m unittest discover -s tools/release
+node --test 'offline/*.test.mjs'
+for file in offline/*.js offline/*.mjs offline/*.cjs; do node --check "$file"; done
 node --test 'runtime/*.test.mjs' 'tools/capture/*.test.*'
 for file in tools/capture/*.cjs; do node --check "$file"; done
 python3 -B tools/checks/release_state.py
@@ -163,6 +166,13 @@ snapshot's SHA-256 and size are inputs. The tree must hold exactly that
 snapshot. See its [README](tools/release/README.md). It writes only into
 its output folder. Never change `components.json` or `licences.json` to
 make a check pass. They record what the licensing review accepted.
+
+The offline files, `sw.js`, `frame.html` and `frame.mjs`, live in
+[`offline/`](offline/README.md), outside every capture path. Keep them
+there, never under `runtime/`. `make.py` adds them after the carry and
+writes `offline-manifest.json` last. A test pins the reviewed capture's
+git object for each capture path, so a change there fails until it has a
+new capture and review.
 
 ## Release, Pages and the hosting check
 

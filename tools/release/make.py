@@ -15,7 +15,9 @@ Inputs, each checked, failing closed:
 Output, a new folder:
 - site/<folder><version>/: the version folder as Pages serves it, with the
   notices page in place of the RC.4 index.html, the supplement's notices
-  and licence texts, and SHA256SUMS written again;
+  and licence texts, the offline files from offline/ (sw.js, frame.html,
+  frame.mjs), SHA256SUMS written again, and offline-manifest.json written
+  last (see offline_files.py);
 - sources/: every source file, as release assets;
 - release/: inventory.json, SHA256SUMS and the offline archive.
 
@@ -31,6 +33,7 @@ import common
 from common import require
 import inventory as inv
 import notices
+import offline_files
 import sources
 
 # The RC.4 notices page in the base tree. It links to a source path that a runtime
@@ -65,8 +68,9 @@ def snapshot(tree, s, v, pin, size):
 
 
 def make(tree, build, base_source, v, commit, pin, size, output, s=None, p=None, rc4_index=RC4_INDEX,
-         supplement=None):
-    """s, p, rc4_index and supplement replace the real settings in tests with small fixtures."""
+         supplement=None, offline=None):
+    """s, p, rc4_index, supplement and offline replace the real settings in tests with small fixtures."""
+    offline = offline or {}
     s = s or common.site()
     p = p or inv.policy()
     policy, texts = p
@@ -93,11 +97,14 @@ def make(tree, build, base_source, v, commit, pin, size, output, s=None, p=None,
     sources.supplement(build, out_sources, supplement)
     sources.repository(commit, out_sources)
     built = {x.name: (x.stat().st_size, common.sha256_file(x)) for x in sorted(out_sources.iterdir())}
-    names = sorted(common.tree_files(folder) + ['index.html'], key=common.by_parts)
+    added |= offline_files.add(folder, s, v, built, policy['sources'], archive.name(s, v), **offline)
+    names = sorted(common.tree_files(folder) + ['index.html', offline_files.MANIFEST], key=common.by_parts)
     comps, _ = inv.components(policy, texts, names)
     index.write_text(notices.page(s, v, commit, comps, texts, policy['sources'], built))
     common.write_sums(folder)
+    offline_files.manifest(folder, s, v)
     data, sums = inv.build(folder, out_sources, v, commit, s, p)
+    offline_files.check(folder, data, s)
     release = output/'release'
     inventory_sha = inv.write(data, sums, release)
     offline = archive.build(folder, out_sources, release, release/archive.name(s, v), s)

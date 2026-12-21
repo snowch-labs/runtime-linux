@@ -119,12 +119,42 @@ def rights(raw, serve, held):
     return data['withdrawn']
 
 
+def reasons(raw, serve, held):
+    """Why a version is suspended or retired, for status.json: {version: {reason, correction?, source?}}.
+
+    A saved offline copy of such a version warns with this text when online
+    and keeps running. For a version suspended after a source check failed,
+    correction and source give the correction notice and the corrected
+    source link. A version with no record here gets a default reason, and a
+    retired one counts as replaced by a newer version.
+    """
+    data = parse(raw, 'reasons.json')
+    require(isinstance(data, dict) and set(data) == {'reasons'} and isinstance(data['reasons'], dict),
+            'Expected {"reasons": {...}}')
+    for v, row in data['reasons'].items():
+        version(v)
+        require(v not in serve or v in held, f'{v} is hosted, so it has no reason to be suspended or retired')
+        require(isinstance(row, dict) and 'reason' in row and set(row) <= {'reason', 'correction', 'source'},
+                f'Unexpected reason for {v}')
+        for key in ('reason', 'correction'):
+            if key in row:
+                text = row[key]
+                require(isinstance(text, str) and text.strip() == text and 0 < len(text) <= NOTICE_LIMIT
+                        and '\n' not in text, f'Unexpected {key} for {v}')
+        if 'source' in row:
+            require(isinstance(row['source'], str) and row['source'].startswith('https://')
+                    and len(row['source']) <= NOTICE_LIMIT and not any(c.isspace() for c in row['source']),
+                    f'Unexpected source link for {v}')
+    return data['reasons']
+
+
 def check(root=ROOT):
     release = root/'release'
     m = manifest((release/'manifest.json').read_bytes(), release)
     serve = hosted((release/'hosted.json').read_bytes())
     held = suspended((release/'suspended.json').read_bytes())
     rights((release/'rights.json').read_bytes(), serve, held)
+    reasons((release/'reasons.json').read_bytes(), serve, held)
     return m, serve, held
 
 

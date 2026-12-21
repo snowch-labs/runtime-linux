@@ -37,6 +37,7 @@ import archive
 import common
 from common import require
 import inventory as inv
+import offline_files
 
 ROOT = common.ROOT
 sys.path.insert(0, str(ROOT/'tools'/'checks'))
@@ -400,6 +401,7 @@ def examine(out, m, sha):
     require(set(files) == {r['url'].rsplit('/', 1)[1] for r in data['files'] if 'url' in r}
             | {'inventory.json', 'SHA256SUMS', archive.name(SITE, v)}, 'Unexpected set of release files')
     archive.check(release/archive.name(SITE, v), out/'sources', release, SITE)
+    offline_files.check(folder, data, SITE)
     return {n: [p.stat().st_size, common.sha256_file(p)] for n, p in files.items()}
 
 

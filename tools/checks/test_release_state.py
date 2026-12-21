@@ -8,13 +8,14 @@ import release_state as state
 
 
 def write(root, manifest=b'null\n', hosted=b'{"hosted": []}\n', suspended=b'{"suspended": []}\n',
-          rights=b'{"withdrawn": {}}\n'):
+          rights=b'{"withdrawn": {}}\n', reasons=b'{"reasons": {}}\n'):
     release = root/'release'
     release.mkdir()
     (release/'manifest.json').write_bytes(manifest)
     (release/'hosted.json').write_bytes(hosted)
     (release/'suspended.json').write_bytes(suspended)
     (release/'rights.json').write_bytes(rights)
+    (release/'reasons.json').write_bytes(reasons)
     return release
 
 
@@ -160,6 +161,31 @@ class Rights(unittest.TestCase):
                     b'{"withdrawn": {"v0.2.0-rc.1": "a\\nb"}}', b'{"withdrawn": {"0.2.0": "x"}}'):
             with self.assertRaises(ValueError):
                 state.rights(raw, [], [])
+
+
+class Reasons(unittest.TestCase):
+    def test_reasons(self):
+        self.assertEqual(state.reasons(b'{"reasons": {}}', [], []), {})
+        row = {'reason': 'Its source check failed.', 'correction': 'The link was wrong.',
+               'source': 'https://example.org/fixed'}
+        self.assertEqual(state.reasons(json.dumps({'reasons': {'v0.2.0-rc.1': row}}).encode(), [], []),
+                         {'v0.2.0-rc.1': row})
+        with self.assertRaisesRegex(ValueError, 'is hosted'):
+            state.reasons(b'{"reasons": {"v0.2.0-rc.1": {"reason": "x"}}}', ['v0.2.0-rc.1'], [])
+        state.reasons(b'{"reasons": {"v0.2.0-rc.1": {"reason": "x"}}}', ['v0.2.0-rc.1'], ['v0.2.0-rc.1'])
+        for raw in (b'{}', b'{"reasons": []}', b'{"reasons": {"v0.2.0-rc.1": {}}}',
+                    b'{"reasons": {"v0.2.0-rc.1": {"reason": ""}}}',
+                    b'{"reasons": {"v0.2.0-rc.1": {"reason": "a", "other": "b"}}}',
+                    b'{"reasons": {"v0.2.0-rc.1": {"reason": "a", "source": "http://x"}}}',
+                    b'{"reasons": {"0.2.0": {"reason": "a"}}}'):
+            with self.assertRaises(ValueError):
+                state.reasons(raw, [], [])
+
+    def test_check_reads_reasons(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp), reasons=b'{"reasons": {"x": {}}}')
+            with self.assertRaisesRegex(ValueError, 'Unexpected version'):
+                state.check(Path(tmp))
 
 
 if __name__ == '__main__':
