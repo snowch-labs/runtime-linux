@@ -66,7 +66,7 @@ export async function capture(root, {tool, helper, helperPin, warmGcc = false, m
   if (await digest(program) !== helperPin) throw Error('Session helper mismatch');
   const {bootProfile, machineKey} = await import(new URL('loader.mjs', directory).href);
   const {connect} = await import(new URL('guest.mjs', directory).href);
-  const {tinycc} = await import(new URL('runtime.mjs', directory).href);
+  const {tinycc, hidePlugin} = await import(new URL('runtime.mjs', directory).href);
   const owner = new AbortController();
   const vm = await bootProfile('c-dev', directory.href, (e) => owner.abort(e),
     {compilerEvents: true, signal: owner.signal});
