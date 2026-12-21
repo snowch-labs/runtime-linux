@@ -21,6 +21,10 @@ at its source first, then move the pin.
 - `session.c` is shared's `platform/experiments/rc5-profile/session.c`,
   under shared's MIT licence.
 
+`GCC-exception-3.1.txt` is `COPYING.RUNTIME` from the GCC 14.2.0
+source, byte for byte: the full text of the GCC Runtime Library
+Exception 3.1. The notice gives its SHA-256, and a test checks it.
+
 These files are this repository's own:
 
 - `build.sh` is ported from shared's `platform/release/build.sh`. It
@@ -30,6 +34,9 @@ These files are this repository's own:
   the TinyCC just built, from the same source, with that source's
   `lib/Makefile` (`make -C lib ../libtcc1.a`). `rebuild.sh` is a copy,
   so this step is in `build.sh`.
+- `GCC-RUNTIME-NOTICE.txt` is the notice for the GCC start-up code in
+  the static tools, and `linkcheck.py` keeps it true. See
+  [GCC start-up code](#gcc-start-up-code).
 - `outputs.sha256` pins what the rebuild must produce. The `session` and
   `src/tcc` digests are the ones RC.7's capture checked, in shared's
   `platform/experiments/rc6/fixture.cjs` and C Foundry's
@@ -45,8 +52,9 @@ These files are this repository's own:
 
 `source.py` writes the supplement's source file, `supplement-source.tar`,
 from the folder `build.sh` wrote: the four pinned inputs (with the
-repacked TinyCC tar), the licence and copyright texts, and this folder's
-scripts, with a `SHA256SUMS` of every member. It checks each member
+repacked TinyCC tar), the licence and copyright texts, the GCC notice and
+exception text, and this folder's scripts, with a `SHA256SUMS` of every
+member. It checks each member
 against its pin, and the whole tar against `source.sha256`. The tar is
 the same bytes on every run. A change to a file it carries changes the
 tar, so that change must also set the new pin. The
@@ -166,6 +174,31 @@ these members. The licensing review must confirm this reading.
 TinyCC is LGPL-2.1. musl is MIT. The session helper is MIT. The Debian
 copyright file for TinyCC, musl's COPYRIGHT and the GPL-2, LGPL-2 and
 LGPL-2.1 texts come out of the build and are pinned in `outputs.sha256`.
-They must ship with any release that carries these tools. `repack.py`
+They must ship with any release that carries these tools, and so must
+`GCC-RUNTIME-NOTICE.txt` and `GCC-exception-3.1.txt`. The tar carries
+all of them under `licences/`. `repack.py`
 leaves out one unused test, `tests/tests2/46_grep.c` and its expected
 output. C Foundry's `experiments/rc6/static/README.md` explains why.
+
+### GCC start-up code
+
+GCC 14 linked the static `tcc` and `session` with musl. From GCC, only
+two start-up objects are linked into each: `crtbeginS.o` and
+`crtendS.o`, from GCC's `libgcc/crtstuff.c`, in Debian's
+`libgcc-14-dev` 14.2.0-19. GCC's `libgcc.a` and `libgcc_eh.a` are
+searched, but no member of either is linked in. musl supplies the rest
+of the start-up code and the C library.
+
+The owner decided on 2026-12-21 to rely on the GCC Runtime Library
+Exception 3.1 for these two objects, and not to ship GCC's source.
+`GCC-RUNTIME-NOTICE.txt` records this. It names the toolchain, says what
+is linked in, quotes the exception, and says where that GCC source is
+published: the Debian source package `gcc-14` 14.2.0-19.
+
+`build.sh` keeps the notice true. It checks that `gcc-14` and
+`libgcc-14-dev` are 14.2.0-19, relinks both tools with a link map,
+checks that the results are the shipped bytes, and runs `linkcheck.py`
+on the maps. The build fails if any other GCC file, any member of a GCC
+archive, or any other file under `/usr/` is linked in. If that ever
+happens, the notice and this decision must be looked at again before the
+pins move.

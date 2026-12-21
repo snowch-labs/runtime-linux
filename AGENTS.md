@@ -96,6 +96,11 @@ change a pin to match a new download. A different download is a failure.
 tar, and its "Rebuild from this file" and "Relink TinyCC" steps must work
 from the tar alone. Changing it, or any other file the tar holds, changes
 the tar: make the new `source.sha256` with `source.py` in the same change.
+For GCC's start-up objects `crtbeginS.o` and `crtendS.o` in the static
+tools, the project relies on the GCC Runtime Library Exception and does
+not ship GCC's source (owner decision, 2026-12-21).
+`tools/supplement/GCC-RUNTIME-NOTICE.txt` says so, and `build.sh` fails if
+any other GCC code is linked in. Do not change that check to pass.
 
 ## Runtime modules and snapshot
 

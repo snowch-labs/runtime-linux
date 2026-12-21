@@ -4,11 +4,12 @@
 The file holds everything needed to rebuild TinyCC, its helper library and
 the session helper, and to relink TinyCC, and nothing of any course: the
 pinned inputs (with the repacked TinyCC tar, as RC.7 did), the licence and
-copyright texts the build produced, and this folder's scripts. The
+copyright texts the build produced, the GCC start-up code notice and the
+GCC Runtime Library Exception text, and this folder's scripts. The
 README's "Rebuild from this file" and "Relink TinyCC" sections give the
 steps from the tar alone, in the pinned image. Its own SHA256SUMS lists
 every member. The tar is the same bytes on every run, so
-source.sha256 pins it. A change to any file in SCRIPTS changes the tar and
+source.sha256 pins it. A change to any file in SCRIPTS or NOTICES changes the tar and
 needs a new pin in the same change.
 
 The layout is the one tools/release/sources.py on the release branch writes.
@@ -30,7 +31,10 @@ import tarfile
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = ('README.md', 'BUILD-LICENSE.txt', 'build.sh', 'rebuild.sh', 'repack.py', 'session.c',
-           'inputs.sha256', 'outputs.sha256', 'repacked.sha256', 'copies.txt')
+           'inputs.sha256', 'outputs.sha256', 'repacked.sha256', 'copies.txt', 'linkcheck.py')
+# Notices kept in this folder, with the same name under licences/: the GCC
+# start-up code notice and the GCC Runtime Library Exception it relies on.
+NOTICES = ('GCC-RUNTIME-NOTICE.txt', 'GCC-exception-3.1.txt')
 # Licence and copyright texts from the build, by their path in tools/, with the name they get.
 TEXTS = {
     'licences/GPL-2': 'GPL-2', 'licences/LGPL-2': 'LGPL-2', 'licences/LGPL-2.1': 'LGPL-2.1',
@@ -82,6 +86,8 @@ def members(build, folder=HERE):
     for path, name in TEXTS.items():
         require(path in outputs, 'No pin for ' + path)
         files['licences/' + name] = checked(build/'tools'/path, outputs[path], path)
+    for name in NOTICES:
+        files['licences/' + name] = (folder/name).read_bytes()
     for name in SCRIPTS:
         files['scripts/' + name] = (folder/name).read_bytes()
     listing = ''.join(f'{sha(data)}  {name}\n' for name, data in sorted(files.items(), key=lambda kv: by_parts(kv[0])))
