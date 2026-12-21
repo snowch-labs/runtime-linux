@@ -86,6 +86,7 @@ class Root:
         (release/'hosted.json').write_text(json.dumps({'hosted': list(hosted)}))
         (release/'suspended.json').write_text(json.dumps({'suspended': list(suspended)}))
         (release/'rights.json').write_text(json.dumps({'withdrawn': withdrawn or {}}))
+        (release/'reasons.json').write_text(json.dumps({'reasons': {}}))
 
 
 def good_manifest():
@@ -131,6 +132,25 @@ class Plan(Temp):
     def test_build_finds_the_reviewed_artifact(self):
         self.assertEqual(self.run_plan(Api(compare_files=['README.md', 'tools/release/make.py', 'AGENTS.md',
                                                           'release/manifest.json', 'release/notes/x.md'])), 'build')
+
+    # digest.source.objects of the reviewed capture, run 50736230891 (tools/release/README.md).
+    # A change under a capture path fails here: it needs a new capture and review, then new values.
+    REVIEWED = {'runtime': 'cf6796b2bb59de303a2a149e6f64e2803b954a74',
+                'tools/base': 'e15bc105ce4fbc5af3d9c2b60518c22c1fd194de',
+                'tools/capture': '0839b739c0625dfc0ba7f5fd52f396f3b7029eae',
+                'tools/supplement': 'e7d683d43378bb741725aa5d59c7959e0c55282f',
+                'release/site.json': '34df25ab6b134f9e5856b2e6ca76973c4326a344',
+                '.github/workflows/capture.yml': '98c0d611267796d060e3bb500002ab7406a733cc'}
+
+    def test_this_commit_holds_the_reviewed_capture_files(self):
+        pipeline.unchanged(self.REVIEWED, common.ROOT)
+
+    def test_offline_files_keep_the_reviewed_capture(self):
+        files = ['offline/' + n for n in common.tree_files(common.ROOT/'offline')]
+        files += ['tools/release/offline_files.py', 'tools/release/make.py', 'release/reasons.json',
+                  'tools/release/notices.py', 'tools/release/hosting.py']
+        self.assertIn('offline/sw.js', files)
+        self.assertEqual(self.run_plan(Api(compare_files=files)), 'build')
         o = self.outputs()
         self.assertEqual((o['action'], o['run'], o['artifact'], o['sha256'], o['size']),
                          ('build', '77', '9', PIN['sha256'], str(PIN['size'])))
@@ -412,16 +432,18 @@ class Decide(unittest.TestCase):
         self.assertEqual(served, [self.V2])
         s = status['versions']
         self.assertEqual(list(s), [self.V1, self.V2, self.V3])
-        self.assertEqual(s[self.V1], {'state': 'retired'})
+        self.assertEqual(s[self.V1], {'state': 'retired', 'superseded': True, 'reason': hosting.RETIRED})
         self.assertEqual(s[self.V2], {'state': 'hosted', 'inventory_sha256': '2' * 64})
         self.assertEqual(s[self.V3], {'state': 'suspended', 'recorded': True, 'withdrawn': True,
+                                      'reason': hosting.SUSPENDED,
                                       'notice': 'Withdrawn for a rights reason.'})
 
     def test_removal_only_suspension_and_its_record(self):
         versions = {self.V1: '1' * 64}
         served, status = hosting.decide([self.V1], [], {}, versions, suspend=[self.V1])
         self.assertEqual(served, [])
-        self.assertEqual(status['versions'][self.V1], {'state': 'suspended', 'recorded': False})
+        self.assertEqual(status['versions'][self.V1], {'state': 'suspended', 'recorded': False,
+                                                       'reason': hosting.EMERGENCY})
         # A later normal deploy does not bring it back before a reviewed pull request records it.
         served, again = hosting.decide([self.V1], [], {}, versions, live=status)
         self.assertEqual(served, [])
@@ -430,6 +452,17 @@ class Decide(unittest.TestCase):
         self.assertEqual(recorded['versions'][self.V1]['recorded'], True)
         served, _ = hosting.decide([self.V1], [], {}, versions, live=recorded)
         self.assertEqual(served, [self.V1])
+
+    def test_recorded_reasons(self):
+        versions = {self.V1: '1' * 64, self.V2: '2' * 64, self.V3: '3' * 64}
+        why = {self.V1: {'reason': 'Its source check failed.', 'correction': 'The base source link was wrong.',
+                         'source': 'https://example.org/fixed'},
+               self.V3: {'reason': 'A licence question is open.'}}
+        _, status = hosting.decide([self.V2, self.V3], [self.V3], {}, versions, reasons=why)
+        s = status['versions']
+        self.assertEqual(s[self.V1], {'state': 'retired', 'superseded': False, **why[self.V1]})
+        self.assertEqual(s[self.V3], {'state': 'suspended', 'recorded': True, 'reason': 'A licence question is open.'})
+        self.assertEqual(s[self.V2], {'state': 'hosted', 'inventory_sha256': '2' * 64})
 
     def test_unpublished_hosted_version(self):
         with self.assertRaisesRegex(ValueError, 'Not published yet'):

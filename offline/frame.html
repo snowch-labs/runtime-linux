@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>{{runtime}} {{version}}</title>
+<script type="module" src="frame.mjs"></script>
+</head>
+<body>
+<main>
+<p><strong>{{runtime}} {{version}}</strong>. <a href="index.html" target="_blank" rel="noopener">Notices, licences and source</a>.</p>
+<p><strong>Use trusted code only.</strong> <strong>Keep secrets out of the guest.</strong></p>
+<section id="offline">
+<h1>Offline copy</h1>
+<p><button type="button" id="save">Save this runtime for offline use</button> <span id="state" role="status"></span></p>
+<p>The saved copy holds this version's files, its notices and its licence texts. It does not hold the source files: a page cannot save release files. Download them from these links, which need a connection.</p>
+<h2>Complete corresponding source for exactly this version</h2>
+<ul>
+{{sources}}
+</ul>
+<p><a href="{{archive}}" target="_blank" rel="noopener">Offline archive</a>: this version's files and every source file in one download. <a href="{{release}}" target="_blank" rel="noopener">Release page</a>. If a source file is missing, <a href="{{report}}" target="_blank" rel="noopener">report it</a>.</p>
+</section>
+</main>
+</body>
+</html>

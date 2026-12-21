@@ -43,6 +43,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B -m unittest discover -s tools/release -v
+          node --test 'offline/*.test.mjs'
+          for file in offline/*.js offline/*.mjs offline/*.cjs; do node --check "$file"; done
       - name: Test the runtime modules and the capture tools with small fixtures
         run: |
           set -euo pipefail

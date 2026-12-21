@@ -101,8 +101,19 @@ def order(v):
     return [int(x) for x in core.split('.')] + ([0, int(rc)] if rc else [1, 0])
 
 
-def decide(hosted, suspended, withdrawn, versions, live=None, suspend=()):
+# Reasons a status row gets when release/reasons.json has none for it.
+RETIRED = 'A newer version replaces this one.'
+SUSPENDED = 'Suspended while a problem is checked.'
+EMERGENCY = 'Suspended by an emergency removal. A reviewed record of the reason follows.'
+
+
+def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reasons=None):
     """Return (served, status). versions: published version -> inventory SHA-256.
+
+    Every row that is not hosted carries a reason, from release/reasons.json
+    or a default, so a saved offline copy can say why it warns. A retired
+    row with no recorded reason is superseded: replaced by a newer version,
+    so a saved copy offers the update and does not warn.
 
     A version is suspended when release/suspended.json lists it, when this is a
     removal-only deploy for it, or when the live site shows an emergency
@@ -116,12 +127,16 @@ def decide(hosted, suspended, withdrawn, versions, live=None, suspend=()):
     require(not missing, 'Not published yet: ' + ', '.join(missing))
     status = {}
     for v in sorted(set(versions) | set(hosted) | held, key=order):
+        recorded = (reasons or {}).get(v)
         if v in held:
-            row = {'state': 'suspended', 'recorded': v in suspended}
+            row = {'state': 'suspended', 'recorded': v in suspended,
+                   'reason': SUSPENDED if v in suspended else EMERGENCY}
         elif v in hosted:
             row = {'state': 'hosted', 'inventory_sha256': versions[v]}
         else:
-            row = {'state': 'retired'}
+            row = {'state': 'retired', 'superseded': recorded is None, 'reason': RETIRED}
+        if recorded and row['state'] != 'hosted':
+            row.update(recorded)
         if v in withdrawn:
             row.update(withdrawn=True, notice=withdrawn[v])
         status[v] = row
@@ -153,12 +168,13 @@ def read_state(root=pipeline.ROOT):
     release = root/'release'
     _, hosted, suspended = pipeline.release_state.check(root)
     withdrawn = pipeline.release_state.rights((release/'rights.json').read_bytes(), hosted, suspended)
-    return hosted, suspended, withdrawn
+    reasons = pipeline.release_state.reasons((release/'reasons.json').read_bytes(), hosted, suspended)
+    return hosted, suspended, withdrawn, reasons
 
 
 def plan(read, suspend=(), live=None, root=pipeline.ROOT):
     """What the next deploy serves. Read only. live is the parsed live status.json, or None."""
-    hosted, suspended, withdrawn = read_state(root)
+    hosted, suspended, withdrawn, reasons = read_state(root)
     for v in suspend:
         common.version(v, SITE['runtime'])
         require(v in hosted, f'{v} is not hosted, so there is nothing to suspend')
@@ -168,7 +184,7 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT):
         digests = [a['digest'] for a in r['assets'] if a['name'] == 'inventory.json']
         require(len(digests) == 1 and digests[0].startswith('sha256:'), f'{v} has no inventory.json')
         versions[v] = digests[0].removeprefix('sha256:')
-    served, status = decide(hosted, suspended, withdrawn, versions, live, suspend)
+    served, status = decide(hosted, suspended, withdrawn, versions, live, suspend, reasons)
     before = {v for v, s in ((live or {}).get('versions') or {}).items() if s.get('state') == 'hosted'}
     same = {v for v in served if (live or {}).get('versions', {}).get(v) == status['versions'][v]}
     removal_only = bool(suspend) or (set(served) <= before and set(served) == same)
@@ -309,7 +325,7 @@ def weekly(read, out, live=None):
     hosted.json lists it, suspended.json does not, and the live site serves
     it. Writes out/verdict.json: per version, definite and transient failures.
     """
-    hosted, suspended, _ = read_state()
+    hosted, suspended, _, _ = read_state()
     live_versions = (live or {}).get('versions', {})
     verdict = {}
     for v in sorted(published(read), key=order):

@@ -28,8 +28,12 @@ The runtime's address comes from one setting, `release/site.json`.
   page replaces the RC.4 `index.html`. The supplement's licence texts and
   notices go under `licences/supplement/` and `notices/supplement/`: the
   GPL and LGPL texts, TinyCC's Debian copyright file, musl's COPYRIGHT,
-  `GCC-RUNTIME-NOTICE.txt` and `GCC-exception-3.1.txt`. `SHA256SUMS` in
-  the folder is written again.
+  `GCC-RUNTIME-NOTICE.txt` and `GCC-exception-3.1.txt`. The offline
+  files from `offline/` come next (`offline_files.py`): `sw.js` and
+  `frame.mjs` copied, and `frame.html` with the version and the source
+  links filled in. `SHA256SUMS` in the folder is written again, then
+  `offline-manifest.json` last, over the final folder. See
+  [offline/README.md](../../offline/README.md).
 - `sources/`: every source file of the release.
   - `complete-corresponding-source.tar.gz`, the base source, unchanged.
   - `supplement-source.tar`: made by `tools/supplement/source.py`, the
