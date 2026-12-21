@@ -1,0 +1,557 @@
+# SPDX-License-Identifier: MIT
+"""Tests for the release tools with small fixtures. The real files are tested in the release workflow."""
+import copy
+import hashlib
+import html.parser
+import io
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+import archive
+import common
+import fixtures as fx
+import inventory as inv
+import make
+import notices
+import sources
+
+HERE = Path(__file__).resolve().parent
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def policy(self):
+        return inv.policy(*fx.policy(self.tmp/'policy'))
+
+
+class Common(unittest.TestCase):
+    def test_real_site_setting(self):
+        s = common.site()
+        self.assertEqual(common.base(s, 'v0.2.0-rc.1'), 'https://snowch-labs.github.io/runtime-linux/v0.2.0-rc.1/')
+        self.assertEqual(common.download(s, 'v0.2.0-rc.1', 'a.tar'),
+                         'https://github.com/snowch-labs/runtime-linux/releases/download/runtime-linux-v0.2.0-rc.1/a.tar')
+        self.assertEqual(common.release_page(s, 'v0.2.0-rc.1'),
+                         'https://github.com/snowch-labs/runtime-linux/releases/tag/runtime-linux-v0.2.0-rc.1')
+
+    def test_address_is_one_setting(self):
+        s = dict(fx.SITE, origin='https://lab.example.org/', folder='')
+        self.assertEqual(common.base(s, 'v1.0.0'), 'https://lab.example.org/v1.0.0/')
+        self.assertEqual(common.pages_prefix(s, 'v1.0.0'), 'v1.0.0/')
+
+    def test_versions(self):
+        for bad in ('0.2.0', 'v01.0.0', 'v1.0.0-rc.01', 'v1.0.0-beta.1', 'v\u0661.0.0', None):
+            with self.assertRaises(ValueError):
+                common.version(bad)
+
+    def test_safe_paths(self):
+        for bad in ('', '/a', 'a/../b', 'a/./b', 'a//b', 'a/', 'a b', 'a\\b', '\u00e9'):
+            with self.assertRaises(ValueError):
+                common.safe(bad)
+        self.assertEqual(common.safe('licences/c-dev/notices/libstdc++6'), 'licences/c-dev/notices/libstdc++6')
+
+    def test_folder_clash(self):
+        with self.assertRaisesRegex(ValueError, 'also a folder'):
+            common.no_folder_clash(['a', 'a/b'])
+        with self.assertRaisesRegex(ValueError, 'Repeated'):
+            common.no_folder_clash(['a', 'a'])
+
+
+class Patterns(unittest.TestCase):
+    def test_globs(self):
+        self.assertTrue(inv.pattern('base/*.bin').fullmatch('base/12.bin'))
+        self.assertFalse(inv.pattern('base/*.bin').fullmatch('base/x/12.bin'))
+        self.assertTrue(inv.pattern('licences/**').fullmatch('licences/a/b/c'))
+        self.assertFalse(inv.pattern('licences/**').fullmatch('licences/'))
+        self.assertFalse(inv.pattern('a.b').fullmatch('axb'))
+
+
+class RealPolicy(unittest.TestCase):
+    """The committed policy files against the file names of a real sealed tree."""
+
+    def test_policy_covers_the_real_tree(self):
+        p, texts = inv.policy()
+        names = (HERE/'testdata'/'tree-names.txt').read_text().split()
+        names = sorted(set(names) | set(sources.IN_TREE.values()) | {'index.html'}, key=common.by_parts)
+        rows, kinds = inv.components(p, texts, names)
+        runtime = {n for n, k in kinds.items() if k == 'runtime'}
+        covered = {f for c in rows for f in c['files']}
+        self.assertEqual(runtime - covered, set())
+        self.assertTrue(all(t in names for t in texts.values()))
+        snapshot = next(c for c in rows if c['name'] == 'snapshot')
+        self.assertEqual(snapshot['files'], ['prepared.gz'])
+        for name in ('complete-corresponding-source.tar.gz', 'supplement-source.tar', 'runtime-linux-source.tar.gz'):
+            self.assertIn(name, snapshot['source'])
+        self.assertEqual(p['sources']['complete-corresponding-source.tar.gz']['carried']['sha256'],
+                         'ad14eda8be42ba91b8c35626e9b8aba6dd160884ef2262201fd6e680023a7613')
+
+    def test_supplement_rows(self):
+        p, texts = inv.policy()
+        names = (HERE/'testdata'/'tree-names.txt').read_text().split()
+        names = sorted(set(names) | set(sources.IN_TREE.values()) | {'index.html'}, key=common.by_parts)
+        rows = {c['name']: c for c in inv.components(p, texts, names)[0]}
+        self.assertNotIn('compiler-channel.mjs', names)
+        for name in ('supplement', 'tinycc-library', 'session-helper'):
+            row = rows[name]
+            self.assertEqual(row['files'], ['prepared.gz'])
+            self.assertTrue(row['requires_base'])
+            self.assertEqual(row['source'], ['supplement-source.tar', 'supplement-README.md'])
+            for notice in ('notices/supplement/musl-COPYRIGHT', 'notices/supplement/TinyCC-copyright',
+                           'notices/supplement/GCC-RUNTIME-NOTICE.txt', 'notices/supplement/GCC-exception-3.1.txt'):
+                self.assertIn(notice, row['notices'])
+        for name in ('supplement', 'session-helper'):
+            self.assertIn('GCC-exception-3.1', rows[name]['licences'])
+            self.assertIn('GPL-3.0-or-later', rows[name]['licences'])
+            self.assertIn('crtbeginS.o and crtendS.o', rows[name]['statement'])
+        library = rows['tinycc-library']['statement']
+        for header in ('float.h', 'stdalign.h', 'stdarg.h', 'stdbool.h', 'stddef.h', 'stdnoreturn.h', 'varargs.h',
+                       'libtcc1.o', 'alloca86_64.o', 'alloca86_64-bt.o', 'va_list.o', 'dsohandle.o'):
+            self.assertIn(header, library)
+        self.assertIn('not linked into a combine executable', library)
+        self.assertIn('plain GPL-2.0-or-later', library)
+        self.assertIn('course-and-lab-shared', rows['runtime-modules']['statement'])
+        self.assertIn('three-line directions comment', rows['runtime-modules']['statement'])
+        # The exception text is the one the supplement ships and the pinned tar holds.
+        self.assertEqual(texts['GCC-exception-3.1'], 'notices/supplement/GCC-exception-3.1.txt')
+        self.assertEqual(sources.IN_TREE['GCC-exception-3.1.txt'], texts['GCC-exception-3.1'])
+        self.assertIn('course-and-lab-shared', rows['session-helper']['statement'])
+        snapshot = rows['snapshot']
+        self.assertIn('page cache', snapshot['statement'])
+        self.assertEqual(set(snapshot['includes']) - set(rows), set())
+        self.assertLessEqual({'supplement', 'tinycc-library', 'session-helper'}, set(snapshot['includes']))
+        self.assertIn('GCC-exception-3.1', snapshot['licences'])
+
+    def test_later_offline_files_need_no_redesign(self):
+        p, texts = inv.policy()
+        names = (HERE/'testdata'/'tree-names.txt').read_text().split()
+        names = sorted(set(names) | set(sources.IN_TREE.values()) | {'index.html', 'sw.js', 'frame.html',
+                                                                      'frame.mjs', 'offline-manifest.json'})
+        rows, kinds = inv.components(p, texts, names)
+        modules = next(c for c in rows if c['name'] == 'runtime-modules')
+        for name in ('sw.js', 'frame.html', 'frame.mjs', 'offline-manifest.json'):
+            self.assertEqual(kinds[name], 'runtime')
+            self.assertIn(name, modules['files'])
+
+
+class Inventory(Temp):
+    def built(self, extra=None):
+        tree = fx.tree(self.tmp/'tree')
+        fx.write(tree, {'licences/supplement/LGPL-2.1': b'lgpl', 'notices/supplement/tcc': b'tcc'})
+        fx.write(tree, extra or {})
+        src = fx.sources(self.tmp/'src')
+        return tree, src
+
+    def test_build_and_check(self):
+        tree, src = self.built()
+        data, sums = inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+        self.assertEqual(data['tag'], 'runtime-linux-v0.2.0-rc.1')
+        kinds = {r.get('path', r.get('url')).rsplit('/', 1)[1]: r['kind'] for r in data['files']}
+        self.assertEqual(kinds['linux.bin'], 'runtime')
+        self.assertEqual(kinds['GPL-2'], 'licence')
+        self.assertEqual(kinds['libc6'], 'notice')
+        self.assertEqual(kinds['supplement-source.tar'], 'source')
+        self.assertIn('  runtime-linux/v0.2.0-rc.1/linux.bin\n', sums)
+        self.assertIn('  supplement-source.tar\n', sums)
+        self.assertEqual(len(sums.splitlines()), len(data['files']))
+        inv.check(data, sums, tree, src, fx.SITE)
+        snap = next(c for c in data['components'] if c['name'] == 'snapshot')
+        self.assertEqual(snap['includes'], ['linux', 'guest', 'supplement'])
+        self.assertEqual(sorted(snap['licences']), ['GPL-2.0-only', 'LGPL-2.1-or-later', 'MIT'])
+        self.assertEqual(len(snap['source']), 4)
+        self.assertEqual(set(data['licences']), {'GPL-2.0-only', 'MIT', 'LGPL-2.1-or-later'})
+        # The same inputs give the same bytes.
+        again = inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+        self.assertEqual(common.dumps(again[0]), common.dumps(data))
+
+    def test_optional_files_join_their_component(self):
+        tree, src = self.built({'sw.js': b'sw', 'frame.html': b'<p>'})
+        data, _ = inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+        modules = next(c for c in data['components'] if c['name'] == 'modules')
+        self.assertIn('runtime-linux/v0.2.0-rc.1/sw.js', modules['files'])
+
+    def test_rule_4_loose_runtime_file(self):
+        tree, src = self.built({'stray.wasm': b'x'})
+        with self.assertRaisesRegex(ValueError, 'Rule 4'):
+            inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+
+    def test_missing_licence_text(self):
+        tree, src = self.built()
+        (tree/'LICENSE').unlink()
+        with self.assertRaises(ValueError):
+            inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+
+    def test_unknown_licence_identifier(self):
+        tree, src = self.built()
+        files = fx.policy(self.tmp/'p2')
+        data = json.loads(files[0].read_text())
+        data['components'][0]['licences'] = ['WTFPL']
+        files[0].write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'No licence text for WTFPL'):
+            inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, inv.policy(*files))
+
+    def test_source_folder_must_match(self):
+        tree, src = self.built()
+        (src/'extra.tar').write_bytes(b'x')
+        with self.assertRaisesRegex(ValueError, 'Source files differ'):
+            inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+
+    def test_carried_pin(self):
+        tree, src = self.built()
+        (src/'complete-corresponding-source.tar.gz').write_bytes(b'other')
+        with self.assertRaisesRegex(ValueError, 'carried pin'):
+            inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+
+    def test_component_may_not_claim_a_notice(self):
+        tree, src = self.built()
+        files = fx.policy(self.tmp/'p2')
+        data = json.loads(files[0].read_text())
+        data['components'][0]['files'] = ['LICENSE']
+        files[0].write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'not runtime files'):
+            inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, inv.policy(*files))
+
+    def test_pattern_must_match(self):
+        tree, src = self.built()
+        (tree/'linux.bin').unlink()
+        with self.assertRaisesRegex(ValueError, 'matches no file'):
+            inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+
+    def test_check_refuses_tampering(self):
+        tree, src = self.built()
+        data, sums = inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+        cases = []
+        d = copy.deepcopy(data)
+        d['files'][-1]['url'] = d['files'][-1]['url'].replace('runtime-linux-v0.2.0-rc.1', 'runtime-linux-v0.2.0-rc.2')
+        cases.append((d, 'Rule 2'))
+        d = copy.deepcopy(data)
+        d['files'].append(dict(d['files'][0]))
+        cases.append((d, 'Rule 1'))
+        d = copy.deepcopy(data)
+        d['files'][0]['path'] = 'other/v0.2.0-rc.1/x'
+        cases.append((d, 'Rule 1'))
+        d = copy.deepcopy(data)
+        d['components'][0]['source'] = []
+        cases.append((d, 'Rule 5'))
+        d = copy.deepcopy(data)
+        d['licences'].pop('MIT')
+        cases.append((d, 'Rule 6'))
+        d = copy.deepcopy(data)
+        d['components'] = [c for c in d['components'] if c['name'] != 'modules']
+        cases.append((d, 'Rule 4'))
+        for d, rule in cases:
+            with self.assertRaisesRegex(ValueError, rule):
+                inv.check(d, s=fx.SITE)
+        with self.assertRaisesRegex(ValueError, 'Rule 8'):
+            inv.check(data, sums.replace('\n', '\n', 1)[:-2] + '\n', s=fx.SITE)
+        (tree/'base/0.bin').write_bytes(b'blockX')
+        with self.assertRaisesRegex(ValueError, 'Changed file'):
+            inv.check(data, sums, tree, src, fx.SITE)
+
+    def test_rule_7(self):
+        tree, src = self.built()
+        earlier, _ = inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+        # A new snapshot and new modules: the base source is still carried.
+        (tree/'loader.mjs').write_bytes(b'// new loader\n')
+        (src/'runtime-linux-source.tar.gz').write_bytes(b'repo tar at the new commit')
+        later, _ = inv.build(tree, src, 'v0.2.0-rc.2', '2' * 40, fx.SITE, self.policy())
+        self.assertIn('complete-corresponding-source.tar.gz', inv.carried(later, earlier, fx.SITE))
+        # A changed base binary with the same base source is refused.
+        (tree/'base/1.bin').write_bytes(b'changed')
+        later, _ = inv.build(tree, src, 'v0.2.0-rc.2', '2' * 40, fx.SITE, self.policy())
+        with self.assertRaisesRegex(ValueError, 'Rule 7'):
+            inv.carried(later, earlier, fx.SITE)
+
+
+class Visible(html.parser.HTMLParser):
+    """Text and links outside script, style, template and hidden elements, as shared's pipeline.py reads them."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack, self.text, self.links, self.scripts = [], [], [], 0
+
+    def handle_starttag(self, tag, attrs):
+        hidden = tag in ('script', 'style', 'template') or any(n == 'hidden' for n, _ in attrs)
+        self.scripts += tag == 'script'
+        if tag == 'a' and not any(h for _, h in self.stack) and not hidden:
+            self.links += [v for n, v in attrs if n == 'href']
+        if tag not in ('meta', 'br', 'link', 'img', 'hr'):
+            self.stack.append((tag, hidden))
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        if not any(h for _, h in self.stack):
+            self.text.append(' '.join(data.split()))
+
+
+class Notices(Temp):
+    def render(self):
+        p, texts = self.policy()
+        names = ['index.html', 'LICENSE', 'licences/common-licenses/GPL-2', 'licences/notices/linux',
+                 'notices/supplement/tcc',
+                 'licences/supplement/LGPL-2.1', 'linux.bin', 'base.json', 'base/0.bin', 'loader.mjs',
+                 'runtime.mjs', 'profile-data.mjs', 'prepared.gz']
+        rows, _ = inv.components(p, texts, names)
+        built = {n: (1000 + i, str(i) * 64) for i, n in enumerate(p['sources'])}
+        return notices.page(fx.SITE, fx.VERSION, fx.COMMIT, rows, texts, p['sources'], built), built
+
+    def test_page_shows_what_the_contract_asks(self):
+        page, built = self.render()
+        v = Visible()
+        v.feed(page)
+        text = ' '.join(v.text)
+        self.assertEqual(v.scripts, 0)
+        for sentence in ('Use trusted code only', 'Keep secrets out of the guest', notices.HEADING,
+                         'runtime-linux-v0.2.0-rc.1', 'requires base'):
+            self.assertIn(sentence, text)
+        self.assertIn('https://github.com/snowch-labs/runtime-linux/releases/tag/runtime-linux-v0.2.0-rc.1', v.links)
+        self.assertIn(fx.SITE['report'], v.links)
+        for name, (size, pin) in built.items():
+            url = common.download(fx.SITE, fx.VERSION, name)
+            self.assertIn(url, v.links)
+            self.assertIn(f'{size:,} bytes', text)
+            self.assertIn(pin, text)
+        self.assertIn('licences/common-licenses/GPL-2', v.links)
+        self.assertNotIn('written offer', text.lower())
+
+    def test_source_links_sit_in_their_component_row(self):
+        page, _ = self.render()
+        row = re.search(r'<tr id="linux">(.*?)</tr>', page, re.S)[1]
+        self.assertIn('complete-corresponding-source.tar.gz', row)
+        self.assertIn('linux.bin', row)
+        self.assertIn('licences/notices/linux', row)
+        supplement = re.search(r'<tr id="supplement">(.*?)</tr>', page, re.S)[1]
+        self.assertIn('requires base', supplement)
+        self.assertIn('supplement-source.tar', supplement)
+
+    def test_page_escapes_text(self):
+        page, _ = self.render()
+        self.assertIn('Kernel &lt;b&gt;', page)
+        self.assertIn('One patch &amp; more', page)
+
+
+class Sources(Temp):
+    def test_supplement_tar_is_stable_and_complete(self):
+        folder = fx.supplement(self.tmp/'supp')
+        build = fx.build(self.tmp/'build')
+        a = sources.supplement(build, self.tmp/'a', folder)
+        b = sources.supplement(build, self.tmp/'b', folder)
+        self.assertEqual(a, b)
+        with tarfile.open(self.tmp/'a'/sources.SUPPLEMENT_TAR) as t:
+            names = t.getnames()
+            listing = t.extractfile('supplement/SHA256SUMS').read().decode()
+            for item in t:
+                self.assertTrue(item.isfile())
+                self.assertEqual((item.mtime, item.uid, item.uname), (0, 0, ''))
+        self.assertIn('supplement/inputs/tinycc-native.tar.bz2', names)
+        self.assertIn('supplement/licences/TinyCC-copyright', names)
+        self.assertIn('supplement/scripts/rebuild.sh', names)
+        for name in ('licences/GCC-RUNTIME-NOTICE.txt', 'licences/GCC-exception-3.1.txt', 'scripts/linkcheck.py'):
+            self.assertIn('supplement/' + name, names)
+        self.assertEqual(len(listing.splitlines()), len(names) - 1)
+        self.assertEqual((self.tmp/'a'/sources.SUPPLEMENT_README).read_text(), (folder/'README.md').read_text())
+
+    def test_supplement_refuses_another_tar(self):
+        folder = fx.supplement(self.tmp/'supp')
+        build = fx.build(self.tmp/'build')
+        (folder/'linkcheck.py').write_text('changed\n')
+        with self.assertRaisesRegex(ValueError, 'differs from its pin'):
+            sources.supplement(build, self.tmp/'a', folder)
+
+    def test_the_release_makes_the_pinned_supplement_tar(self):
+        # The release and the capture run make the tar with the same code, so a
+        # release carries the bytes the reviewed capture uploaded beside the snapshot.
+        self.assertEqual(Path(sources.SOURCE.__file__).resolve(), (sources.SUPPLEMENT/'source.py').resolve())
+        self.assertEqual(sources.pins('source.sha256'), {
+            'supplement-source.tar': '4809c7701eeba802940b56fb32c64a71f289663b6cef13c675ecfa973dafd2d3'})
+        for name in sources.SOURCE.NOTICES:
+            self.assertIn('notices/supplement/' + name, sources.IN_TREE.values())
+
+    def test_supplement_refuses_unpinned_input(self):
+        folder = fx.supplement(self.tmp/'supp')
+        build = fx.build(self.tmp/'build')
+        (build/'tools/tinycc-native.tar.bz2').write_bytes(b'upstream')
+        with self.assertRaisesRegex(ValueError, 'differs from its pin'):
+            sources.supplement(build, self.tmp/'a', folder)
+
+    def test_notices_go_into_the_tree_once(self):
+        folder = fx.supplement(self.tmp/'supp')
+        build = fx.build(self.tmp/'build')
+        tree = self.tmp/'tree'
+        tree.mkdir()
+        added = sources.notices(build, tree, folder)
+        self.assertEqual(sorted(added), sorted(sources.IN_TREE.values()))
+        self.assertEqual((tree/'notices/supplement/GCC-RUNTIME-NOTICE.txt').read_bytes(),
+                         (folder/'GCC-RUNTIME-NOTICE.txt').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'Already in the tree'):
+            sources.notices(build, tree, folder)
+
+    def test_repository_archive_is_stable(self):
+        commit = subprocess.check_output(['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+        a = sources.repository(commit, self.tmp/'a')
+        b = sources.repository(commit, self.tmp/'b')
+        self.assertEqual(a, b)
+        with tarfile.open(self.tmp/'a'/sources.REPOSITORY_TAR) as t:
+            self.assertIn(f'runtime-linux-{commit}/AGENTS.md', t.getnames())
+
+
+class Release(Temp):
+    """make.py end to end on fixtures, then the archive and the preview."""
+
+    def run_make(self, **kw):
+        tree = fx.tree(self.tmp/'tree', **kw)
+        base = self.tmp/'complete-corresponding-source.tar.gz'
+        base.write_bytes(fx.BASE_SOURCE)
+        commit = subprocess.check_output(['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+        out = self.tmp/'out'
+        report = make.make(tree, fx.build(self.tmp/'build'), base, fx.VERSION, commit,
+                           fx.sha(fx.STATE), len(fx.STATE), out, fx.SITE, self.policy(),
+                           fx.sha(fx.RC4_INDEX), fx.supplement(self.tmp/'supp'))
+        return out, report
+
+    def test_make_writes_every_release_file(self):
+        out, report = self.run_make()
+        release, srcs = out/'release', out/'sources'
+        folder = out/'site'/'runtime-linux'/fx.VERSION
+        self.assertEqual(sorted(x.name for x in release.iterdir()),
+                         ['SHA256SUMS', 'inventory.json', 'runtime-linux-v0.2.0-rc.1-offline.tar'])
+        self.assertEqual(sorted(x.name for x in srcs.iterdir()), sorted(fx.POLICY['sources']))
+        data = common.read_json(release/'inventory.json')
+        inv.check(data, (release/'SHA256SUMS').read_text(), folder, srcs, fx.SITE)
+        self.assertIn(notices.HEADING, (folder/'index.html').read_text())
+        self.assertNotEqual((folder/'index.html').read_bytes(), fx.RC4_INDEX)
+        sums = common.read_sums((folder/'SHA256SUMS').read_text())
+        self.assertIn('index.html', sums)
+        self.assertIn('notices/supplement/TinyCC-copyright', sums)
+        self.assertEqual(report['inventory_sha256'], common.sha256_file(release/'inventory.json'))
+        archive.check(release/'runtime-linux-v0.2.0-rc.1-offline.tar', srcs, release, fx.SITE)
+
+    def test_make_refuses_another_snapshot(self):
+        tree = fx.tree(self.tmp/'tree')
+        with self.assertRaisesRegex(ValueError, 'not the reviewed snapshot'):
+            make.snapshot(tree, fx.SITE, fx.VERSION, '0' * 64, len(fx.STATE))
+        with self.assertRaisesRegex(ValueError, 'not the reviewed snapshot'):
+            make.snapshot(tree, fx.SITE, fx.VERSION, fx.sha(fx.STATE), len(fx.STATE) + 1)
+
+    def test_make_refuses_a_binding_to_another_address(self):
+        tree = fx.tree(self.tmp/'tree', address='https://snowch-labs.github.io/elsewhere/v0.2.0-rc.1/')
+        with self.assertRaisesRegex(ValueError, 'bound to'):
+            make.snapshot(tree, fx.SITE, fx.VERSION, fx.sha(fx.STATE), len(fx.STATE))
+
+    def test_make_refuses_a_changed_tree(self):
+        tree = fx.tree(self.tmp/'tree')
+        (tree/'linux.bin').write_bytes(b'other')
+        base = self.tmp/'base.tar.gz'
+        base.write_bytes(fx.BASE_SOURCE)
+        with self.assertRaisesRegex(ValueError, 'Changed file'):
+            make.make(tree, self.tmp, base, fx.VERSION, fx.COMMIT, fx.sha(fx.STATE), len(fx.STATE),
+                      self.tmp/'out', fx.SITE, self.policy(), fx.sha(fx.RC4_INDEX))
+
+    def test_archive_check_finds_changes(self):
+        out, _ = self.run_make()
+        release, srcs = out/'release', out/'sources'
+        tar = release/'runtime-linux-v0.2.0-rc.1-offline.tar'
+        # Same bytes again.
+        again = self.tmp/'again.tar'
+        archive.build(out/'site'/'runtime-linux'/fx.VERSION, srcs, release, again, fx.SITE)
+        self.assertEqual(common.sha256_file(again), common.sha256_file(tar))
+        # A changed standalone source no longer matches.
+        readme = (srcs/'supplement-README.md').read_bytes()
+        (srcs/'supplement-README.md').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'Standalone source differs'):
+            archive.check(tar, srcs, release, fx.SITE)
+        # An extra member is refused.
+        extra = self.tmp/'extra.tar'
+        shutil.copyfile(tar, extra)
+        with tarfile.open(extra, 'a') as t:
+            item = tarfile.TarInfo('runtime-linux-v0.2.0-rc.1/extra')
+            item.size = 1
+            t.addfile(item, io.BytesIO(b'x'))
+        (srcs/'supplement-README.md').write_bytes(readme)
+        with self.assertRaisesRegex(ValueError, 'Unexpected member'):
+            archive.check(extra, srcs, release, fx.SITE)
+
+    def test_offline_files(self):
+        out, _ = self.run_make()
+        with tarfile.open(out/'release'/'runtime-linux-v0.2.0-rc.1-offline.tar') as t:
+            names = t.getnames()
+            start = t.extractfile('runtime-linux-v0.2.0-rc.1/start.html').read().decode()
+            offline = t.extractfile('runtime-linux-v0.2.0-rc.1/OFFLINE.md').read().decode()
+        top = 'runtime-linux-v0.2.0-rc.1/'
+        for name in ('OFFLINE.md', 'preview.py', 'start.html', 'inventory.json', 'SHA256SUMS',
+                     'supplement-source.tar', 'runtime-linux/v0.2.0-rc.1/index.html'):
+            self.assertIn(top + name, names)
+        self.assertIn("import('/runtime-linux/v0.2.0-rc.1/runtime.mjs')", start)
+        self.assertNotIn('{{', start + offline)
+        self.assertIn('supplement-source.tar', offline)
+
+    def test_preview_serves_only_the_checked_archive_on_loopback(self):
+        out, _ = self.run_make()
+        unpack = self.tmp/'unpack'
+        unpack.mkdir()
+        with tarfile.open(out/'release'/'runtime-linux-v0.2.0-rc.1-offline.tar') as t:
+            t.extractall(unpack, filter='data')
+        root = unpack/'runtime-linux-v0.2.0-rc.1'
+        pin = common.sha256_file(root/'inventory.json')
+        bad = subprocess.run([sys.executable, '-I', str(root/'preview.py'), '0' * 64], capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('Nothing is served', bad.stderr)
+        proc = subprocess.Popen([sys.executable, '-I', str(root/'preview.py'), pin], stdout=subprocess.PIPE, text=True)
+        try:
+            line = proc.stdout.readline()
+            url = re.search(r'http://127\.0\.0\.1:\d+/', line)[0]
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+
+            def get(path, headers=None):
+                try:
+                    with opener.open(urllib.request.Request(url + path, headers=headers or {}), timeout=10) as r:
+                        return r.status, r.read(), r.headers
+                except urllib.error.HTTPError as error:
+                    return error.code, b'', error.headers
+            status, body, headers = get('')
+            self.assertEqual(status, 200)
+            self.assertIn(b'Complete corresponding source for exactly this version', body)
+            self.assertEqual(get('runtime-linux/v0.2.0-rc.1/')[0], 200)
+            self.assertEqual(get('runtime-linux/v0.2.0-rc.1/linux.bin')[1], b'kernel')
+            status, _, headers = get('runtime-linux/v0.2.0-rc.1')
+            self.assertEqual((status, headers['Location']), (301, '/runtime-linux/v0.2.0-rc.1/'))
+            self.assertEqual(get('supplement-source.tar')[0], 200)
+            self.assertEqual(get('preview.py')[0], 404)
+            self.assertEqual(get('runtime-linux/v0.2.0-rc.1/../preview.py')[0], 404)
+            self.assertEqual(get('', {'Host': 'example.org'})[0], 403)
+            self.assertEqual(get('', {'Sec-Fetch-Site': 'cross-site'})[0], 403)
+        finally:
+            proc.terminate()
+            proc.wait(10)
+            proc.stdout.close()
+        (root/'runtime-linux/v0.2.0-rc.1/linux.bin').write_bytes(b'kerneX')
+        bad = subprocess.run([sys.executable, '-I', str(root/'preview.py')], capture_output=True, text=True)
+        self.assertIn('differs from the inventory', bad.stderr)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+if __name__ == '__main__':
+    unittest.main()

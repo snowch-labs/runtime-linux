@@ -54,6 +54,14 @@ points at them. If they disagree with it, they win.
 | `release/hosted.json` | `{"hosted": []}` | The versions Pages must serve, at most two. |
 | `release/suspended.json` | `{"suspended": []}` | Versions whose binary is suspended. Every deploy leaves them out. |
 
+These files are policy, not state:
+
+| File | Meaning |
+| --- | --- |
+| `release/site.json` | The runtime's address: the one setting every tool builds Pages and release addresses from. |
+| `release/components.json` | Each component's served files, licences, notice files and source files, and the release's source files. |
+| `release/licences.json` | Each licence identifier and its text in the version folder. |
+
 ## Checks
 
 The required check is `preflight` in
@@ -67,6 +75,7 @@ python3 -B tools/checks/source_check.py
 python3 -B -m unittest discover -s tools/checks
 python3 -B -m unittest discover -s tools/base
 python3 -B -m unittest discover -s tools/supplement
+python3 -B -m unittest discover -s tools/release
 node --test 'runtime/*.test.mjs' 'tools/capture/*.test.*'
 for file in tools/capture/*.cjs; do node --check "$file"; done
 python3 -B tools/checks/release_state.py
@@ -143,3 +152,13 @@ binary, and so is every recapture. Never commit one, and never release
 one without its own licensing review. Any change under the capture paths
 after the reviewed run, `.md` files included, needs a new capture and a
 new review: the supplement README is inside the pinned source tar.
+
+## Release files
+
+`tools/release/make.py` turns a sealed tree into the release's files: the
+version folder for Pages with the notices page, every source file,
+`inventory.json`, `SHA256SUMS` and the offline archive. The reviewed
+snapshot's SHA-256 and size are inputs. The tree must hold exactly that
+snapshot. See its [README](tools/release/README.md). It writes only into
+its output folder. Never change `components.json` or `licences.json` to
+make a check pass. They record what the licensing review accepted.

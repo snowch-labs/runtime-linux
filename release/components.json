@@ -1,0 +1,152 @@
+{
+  "about": "What each served file is, its licences, its notice files and its source files on the release. tools/release/inventory.py reads this with licences.json and the built tree. A starting list for the licensing review, which confirms it. Paths are relative to the version folder. * matches within one folder, ** across folders.",
+  "notices": [
+    "index.html",
+    "terms.html",
+    "terms.sha256",
+    "SHA256SUMS",
+    "LICENSE",
+    "NOTICE.txt",
+    "BUILD.txt",
+    "INIT-NOTICES.txt",
+    "SETUP-NOTICES.txt",
+    "packages.json",
+    "libraries.json",
+    "obligations.json",
+    "common-licenses/*",
+    "licences/**",
+    "notices/**"
+  ],
+  "sources": {
+    "complete-corresponding-source.tar.gz": {
+      "title": "Base source: kernel, guest packages, init, emulator, firmware and the RC.4 build",
+      "carried": {
+        "from": "course-and-lab-shared v0.1.0-rc.7, the shared row of its paired source",
+        "size": 790303732,
+        "sha256": "ad14eda8be42ba91b8c35626e9b8aba6dd160884ef2262201fd6e680023a7613"
+      }
+    },
+    "supplement-source.tar": {
+      "title": "Supplement source: TinyCC, libtcc1.a and its headers, musl and the session helper, with build and relinking scripts and the GCC start-up code notice",
+      "requires": "complete-corresponding-source.tar.gz"
+    },
+    "supplement-README.md": {
+      "title": "Supplement build and relinking instructions",
+      "requires": "complete-corresponding-source.tar.gz"
+    },
+    "runtime-linux-source.tar.gz": {
+      "title": "This repository at the release commit: runtime modules, capture scripts and their configuration, release tools"
+    }
+  },
+  "components": [
+    {
+      "name": "linux",
+      "title": "Linux kernel 6.1.195 (Debian 6.1.195-1) with one project patch",
+      "statement": "Built from the Debian source package with the project's virtio-split.patch and io_uring disabled. The patch, kernel_update.py and the final configuration are in the base source.",
+      "licences": ["GPL-2.0-only"],
+      "files": ["linux.bin"],
+      "notices": ["licences/notices/linux-image-6.1.0-59-amd64", "NOTICE.txt"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "init",
+      "title": "Init, setup and supervisor in the boot archive, linked with musl 1.2.3",
+      "licences": ["MIT"],
+      "files": ["boot.cpio"],
+      "notices": ["INIT-NOTICES.txt", "SETUP-NOTICES.txt", "LICENSE", "licences/notices/tini"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "guest-base",
+      "title": "Base guest disk: Debian 12 packages, including glibc, Bash, coreutils, kmod and OpenSSH",
+      "statement": "glibc and the other LGPL libraries are dynamically linked. You may replace them, modify them and relink, and reverse engineer to debug your changes, as the LGPL allows. The base source holds the library source and BUILD.txt explains the build.",
+      "licences": ["GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-or-later", "LGPL-2.0-or-later", "LGPL-2.1-or-later", "LGPL-3.0-or-later", "Apache-2.0", "BSD-3-Clause", "BSD-4-Clause", "0BSD", "MIT"],
+      "files": ["base.json", "base/*.bin", "packs/*.gz"],
+      "notices": ["notices/*", "licences/notices/*", "packages.json", "libraries.json", "obligations.json", "NOTICE.txt", "BUILD.txt"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "guest-c-dev",
+      "title": "C development disk: GCC 12, binutils, make, GDB, Clang and LLVM 14, Python 3.11",
+      "statement": "GCC, binutils and the GCC runtime code are conveyed under GPLv3, with the GCC Runtime Library Exception notices kept.",
+      "licences": ["GPL-3.0-or-later", "GCC-exception-3.1", "LGPL-2.1-or-later", "Apache-2.0", "LLVM-exception", "Python-2.0", "Sleepycat", "BSD-4-Clause", "MIT"],
+      "files": ["c-dev.json", "c-dev/*.bin", "packs/*.gz"],
+      "notices": ["licences/c-dev/notices/*", "packages.json", "libraries.json", "NOTICE.txt"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "emulator",
+      "title": "v64 emulator in WebAssembly, with its Rust standard library code",
+      "licences": ["BSD-2-Clause", "MIT", "Apache-2.0", "LLVM-exception"],
+      "files": ["v86.wasm", "libv86.mjs"],
+      "notices": ["licences/emulator/*", "licences/emulator/rust/**", "licences/incorporated/*"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "firmware",
+      "title": "SeaBIOS and its VGA BIOS",
+      "licences": ["LGPL-3.0-or-later", "GPL-3.0-or-later"],
+      "files": ["seabios.bin", "vgabios.bin"],
+      "notices": ["licences/emulator/seabios/*"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "runtime-modules",
+      "title": "The project's own web files: loader, session, ping, guest and runtime modules",
+      "licences": ["MIT"],
+      "files": ["loader.mjs", "runtime.mjs", "session.mjs", "ping.mjs", "guest.mjs", "profile-data.mjs"],
+      "optional": ["sw.js", "frame.html", "frame.mjs", "offline-manifest.json"],
+      "notices": ["LICENSE"],
+      "source": ["runtime-linux-source.tar.gz"],
+      "statement": "loader.mjs, session.mjs, ping.mjs and guest.mjs are copied unchanged from the course-and-lab-shared repository, except that the served loader.mjs starts with a three-line directions comment, under its MIT licence, the same terms as LICENSE. runtime.mjs and profile-data.mjs are this repository's own, also MIT. The served runtime.mjs starts with the same comment. tools/capture/copies.txt in the source names the commit and path of each copy."
+    },
+    {
+      "name": "rc4-profiles",
+      "title": "The RC.4 profile loader, unchanged",
+      "licences": ["MIT"],
+      "files": ["profiles.mjs"],
+      "notices": ["LICENSE"],
+      "source": ["complete-corresponding-source.tar.gz"]
+    },
+    {
+      "name": "supplement",
+      "title": "TinyCC 0.9.27 compiler (/tmp/tiny/tcc), linked statically with musl 1.2.3. It runs only inside the snapshot.",
+      "statement": "TinyCC is under the LGPL. It is linked statically, so the supplement source carries everything needed to rebuild it and to relink tcc.o with a modified libtcc.a, with the steps in supplement-README.md. musl is MIT, with a few files under BSD-style or public-domain terms listed in notices/supplement/musl-COPYRIGHT. GCC 14 (Debian gcc-14 14.2.0-19) linked this program statically with musl. Two GCC start-up objects, crtbeginS.o and crtendS.o, are linked in, and no member of libgcc.a or libgcc_eh.a. They are under the GPL, version 3 or later, with the GCC Runtime Library Exception 3.1, which this runtime relies on: GCC's source is not shipped. notices/supplement/GCC-RUNTIME-NOTICE.txt says where that GCC source is published and quotes the exception.",
+      "requires_base": true,
+      "licences": ["LGPL-2.1-or-later", "MIT", "GPL-3.0-or-later", "GCC-exception-3.1"],
+      "files": ["prepared.gz"],
+      "notices": ["licences/supplement/*", "notices/supplement/*"],
+      "source": ["supplement-source.tar", "supplement-README.md"]
+    },
+    {
+      "name": "tinycc-library",
+      "title": "TinyCC's helper library libtcc1.a (/tmp/tiny/libtcc1.a) and its seven headers (/tmp/tiny/include). They run only inside the snapshot.",
+      "statement": "libtcc1.a holds libtcc1.o, alloca86_64.o, alloca86_64-bt.o, va_list.o and dsohandle.o, built by TinyCC from its own source. libtcc1.o is built from lib/libtcc1.c, which Debian lists as GPL-2.0-or-later. Its header adds: \"In addition to the permissions in the GNU General Public License, the Free Software Foundation gives you unlimited permission to link the compiled version of this file into combinations with other programs, and to distribute those combinations without any restriction coming from the use of this file. (The General Public License restrictions do apply in other respects; for example, they cover modification of the file, and distribution when not linked into a combine executable.)\" libtcc1.a is shipped in the snapshot as an archive, not linked into a program, so it is under plain GPL-2.0-or-later here. Its source is in supplement-source.tar on the same release. The other members and the headers float.h, stdalign.h, stdarg.h, stdbool.h, stddef.h and stdnoreturn.h are LGPL-2.1-or-later. varargs.h is public domain. A program that TinyCC links with libtcc1.a gets copies of these members. See notices/supplement/TinyCC-copyright.",
+      "requires_base": true,
+      "licences": ["GPL-2.0-or-later", "LGPL-2.1-or-later"],
+      "files": ["prepared.gz"],
+      "notices": ["licences/supplement/*", "notices/supplement/*"],
+      "source": ["supplement-source.tar", "supplement-README.md"]
+    },
+    {
+      "name": "session-helper",
+      "title": "The session helper (/tmp/session), linked statically with musl 1.2.3. It runs only inside the snapshot.",
+      "statement": "session.c is copied unchanged from the course-and-lab-shared repository, under its MIT licence, the same terms as LICENSE. musl is MIT; see notices/supplement/musl-COPYRIGHT. GCC 14 (Debian gcc-14 14.2.0-19) linked this program statically with musl. Two GCC start-up objects, crtbeginS.o and crtendS.o, are linked in, and no member of libgcc.a or libgcc_eh.a. They are under the GPL, version 3 or later, with the GCC Runtime Library Exception 3.1, which this runtime relies on: GCC's source is not shipped. notices/supplement/GCC-RUNTIME-NOTICE.txt says where that GCC source is published and quotes the exception.",
+      "requires_base": true,
+      "licences": ["MIT", "GPL-3.0-or-later", "GCC-exception-3.1"],
+      "files": ["prepared.gz"],
+      "notices": ["licences/supplement/*", "notices/supplement/*", "LICENSE"],
+      "source": ["supplement-source.tar", "supplement-README.md"]
+    },
+    {
+      "name": "snapshot",
+      "title": "The fast-start snapshot: saved machine state after boot, holding every component of the guest and the supplement",
+      "statement": "The snapshot is captured once and released by its reviewed SHA-256. It is saved after one throwaway GCC build of a small program that is part of this repository's capture script, never a course file, so the guest's page cache holds copies of GCC, binutils and glibc files from the guest disk. Those are guest components listed here, with their source in the base source. Its source is the source of every component it holds, and this repository's capture scripts and configuration at the release commit. It holds no course files.",
+      "includes": ["linux", "init", "guest-base", "guest-c-dev", "firmware", "supplement", "tinycc-library", "session-helper"],
+      "licences": [],
+      "files": ["prepared.gz"],
+      "notices": [],
+      "source": ["runtime-linux-source.tar.gz"]
+    }
+  ]
+}

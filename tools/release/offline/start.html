@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{runtime}} {{version}}: local start</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem}
+pre{background:#111;color:#eee;padding:.5rem;min-height:6rem;white-space:pre-wrap}input{width:70%}</style>
+</head>
+<body>
+<h1>{{runtime}} {{version}}, local start</h1>
+<p><strong>Use trusted code only.</strong> Linux runs as root inside the guest.</p>
+<p><strong>Keep secrets out of the guest.</strong></p>
+<p><a href="{{base}}index.html">Notices, licences and source</a> · <a href="/">Archive home</a></p>
+<p><button id="start" type="button">Start Linux</button> <span id="state" role="status">Not started.</span></p>
+<form id="form"><label for="command">Command</label> <input id="command" value="uname -a" disabled> <button disabled>Run</button></form>
+<pre id="out" aria-live="polite"></pre>
+<script type="module">
+const state = document.getElementById('state');
+const out = document.getElementById('out');
+const form = document.getElementById('form');
+let guest = null;
+document.getElementById('start').addEventListener('click', async (event) => {
+  event.target.disabled = true;
+  state.textContent = 'Starting...';
+  try {
+    const runtime = await import('{{base}}runtime.mjs');
+    const started = await runtime.launch(new AbortController().signal, (error) => { out.textContent += String(error) + '\n'; });
+    guest = started.guest;
+    state.textContent = started.restored ? 'Ready. Restored from the snapshot.' : 'Ready. Booted normally.';
+    for (const item of form.elements) item.disabled = false;
+  } catch (error) {
+    state.textContent = 'Could not start: ' + error;
+  }
+});
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!guest) return;
+  const result = await guest.run(document.getElementById('command').value);
+  out.textContent = result.out + result.err + (result.status ? '\n(exit ' + result.status + ')' : '');
+});
+</script>
+</body>
+</html>
