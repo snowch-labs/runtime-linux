@@ -6,8 +6,9 @@ This repository builds the runtime, publishes each version as a GitHub
 release with its complete source, and serves the hosted versions from
 GitHub Pages. Courses load a version from here. They do not ship it.
 
-Nothing is published yet. The first release will be
-`runtime-linux-v0.2.0-rc.1`.
+The [releases](https://github.com/snowch-labs/runtime-linux/releases)
+list every published version. Each release page lists its files, its
+source and what changed.
 
 The rules this repository follows are in the
 [runtime release contract](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/design/runtime-release-contract.md)
