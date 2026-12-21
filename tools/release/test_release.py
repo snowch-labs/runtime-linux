@@ -556,6 +556,10 @@ class Release(Temp):
             module.write_bytes(kept[len(fx.DIRECTIONS):])
             with self.assertRaisesRegex(ValueError, 'no directions comment first in ' + name):
                 offline_files.check(folder, data, fx.SITE, fx.SETS)
+            # The comment present, but not at the start of the module.
+            module.write_bytes(b'// first\n' + kept)
+            with self.assertRaisesRegex(ValueError, 'no directions comment first in ' + name):
+                offline_files.check(folder, data, fx.SITE, fx.SETS)
             module.write_bytes(kept)
         offline_files.check(folder, data, fx.SITE, fx.SETS)
 
