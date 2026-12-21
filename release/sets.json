@@ -1,0 +1,31 @@
+{
+ "about": "Offline sets of the c-dev disk, by block. Made by tools/release/sets_from_disk.py from the disk that c-dev.json pins. core is saved first. Each add-on lists every block it needs outside core. tools/release/offline_files.py adds the packs to other, because a restore never reads them, and every other file of the version folder to core.",
+ "disk": "c-dev",
+ "profile": {
+  "path": "c-dev.json",
+  "sha256": "a098219a341581c023bb558e159bd5e1d1c7fac0d060a1e8b7b526adadb7ff50"
+ },
+ "blocks": 823,
+ "sets": {
+  "core": {
+   "title": "Linux with GCC, TinyCC, make and nano, and every notice and licence text",
+   "blocks": "0-1,20,33-37,40-42,44,49-50,55-56,110-114,116,122-275,282-283,386-387,553-557,560-561,566,611-612,617-618,705-710,716-726,749-750,821-822"
+  },
+  "gdb": {
+   "title": "GDB and Python 3.11",
+   "blocks": "2-19,21-32,370-385,539,558-559,613-614,619-620,623-631,635-704,727-742,745-748,764,773,818-819"
+  },
+  "clang": {
+   "title": "Clang and LLVM 14",
+   "blocks": "276-281,284-370,388-539,567-610,635-694,701-704,746-748,764,770-818,820"
+  },
+  "gcc-extras": {
+   "title": "GCC extras: sanitizers, OpenMP, static C library, gold, gcov, lto-dump and gprofng",
+   "blocks": "38-39,43,45-47,51-54,57-109,539-552,562-565,631-635,694,711-715,746-748,751-770,818"
+  },
+  "other": {
+   "title": "Everything else on the disk, such as C++ headers and documentation",
+   "blocks": "48,115,117-121,615-616,621-622,743-744"
+  }
+ }
+}

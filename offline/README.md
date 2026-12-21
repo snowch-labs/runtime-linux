@@ -50,7 +50,8 @@ every notice and licence row among them (rule 8).
   installs without fetching anything. The full save stays the learner's
   choice.
 - A quota error or a changed file drops that copy only.
-- The learner can turn keeping off (`keep({on: false})`). The mark is in
+- The learner can turn keeping off (`keep({on: false})`, called from a
+  click, like `remove`). The mark is in
   the cache `runtime settings`, one for every version of this runtime, so
   removing a version's files does not turn keeping back on. With keeping
   off, the worker makes no cache.
@@ -61,6 +62,49 @@ every notice and licence row among them (rule 8).
   learner asks for a save.
 - The frame waits up to 4 seconds for its worker to control it before it
   imports the runtime, so that a first visit's own requests are kept.
+
+## Sets
+
+The save can be split into sets (contract save rules 10 to 12).
+`release/sets.json` lists the c-dev disk blocks of each set, and
+`tools/release/offline_files.py` writes them into the manifest's `sets`.
+
+- `core` is every file in no other set: the machine, the base disk, the
+  snapshot, every notice and licence file, and the c-dev blocks that GCC,
+  binutils, make, nano and the C headers use. About 126 MB in
+  v0.2.0-rc.1. TinyCC is in the snapshot.
+- `gdb` (GDB and Python 3.11), `clang` (Clang and LLVM 14) and
+  `gcc-extras` (sanitizers, OpenMP, the static C library, gold, gcov,
+  lto-dump and gprofng) are add-ons. Each lists every block it needs
+  outside core, so a block shared by two add-ons is in both, and saved
+  once.
+- `other` holds the rest of the disk and the packs. A restore never reads
+  the packs; only a normal boot does.
+- `save({sets: []})` saves core. `save({sets: ['gdb']})` adds GDB to what
+  was saved before. `save({})` saves every file, as before.
+- `hello` reports `sets`: for each set, whether every file is there.
+  `usage` gives each set's files and bytes, and what is kept of it.
+- Offline, a command that needs a block of an unsaved add-on stops Linux.
+  The `crash` event and the `run` error name the add-on
+  (`detail.set`). So a course does not offer such a command offline until
+  the set is saved (save rule 12).
+- The binutils tools `ar`, `nm` and `ranlib` load the LLVM linker plugin
+  from `/usr/lib/bfd-plugins`, which pulls in libLLVM from the Clang
+  add-on. Core does not hold it. With core alone they work offline only on
+  a runtime that hides the plugin in every session. v0.2.0-rc.1 does not;
+  that runtime change must ship in the same version as the sets.
+  `check.cjs` stage 5 runs them, so it fails without that change.
+
+`tools/release/sets_from_disk.py` makes `sets.json` from a released
+version folder, by hand. It needs `unsquashfs`, `readelf` and the Python
+packages PySquashfsImage 0.9.0 and lz4. The release build fails if the
+disk differs from the one `sets.json` was made from, if a block is in no
+set, if an add-on repeats a core block, or if a pack holds a c-dev block
+outside core. The packs are in `other`, but a normal boot without them
+reads the same blocks one by one. Offline, the worker answers a pack it
+does not hold with a 504, which the loader does without, and does not
+report it missing. So a learner who saved only core can still boot
+offline when the fast restore fails.
 
 ## The save
 
@@ -156,7 +200,7 @@ A waiting `run` ends with the same code and message.
 | `save` | counts of reused, fetched and replaced files, `complete`, errors, `code: 'quota'` when the device was full, `resumed`. Args: `{resume: true}` |
 | `verify` | every kept or saved file read back and checked |
 | `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. |
-| `keep` | `{on: true or false}`: keep as you go, for every version of this runtime |
+| `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
 | `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err` |
 | `stop` | stops the runtime |
@@ -179,4 +223,7 @@ CHROMIUM=$(command -v google-chrome) node offline/check.cjs OUT/site v0.2.0-rc.1
    kept files; then runs `gdb`, which needs files never kept, and checks
    the plain message and the `crash` event;
 4. saves through the button, resumes without a user action, refuses every
-   request, reloads, and starts and runs GCC from the saved copy.
+   request, reloads, and starts and runs GCC from the saved copy;
+5. when the manifest has sets, saves core alone in a new profile, builds
+   with GCC, TinyCC and make offline, checks that `gdb` names its set,
+   then saves the GDB set and runs GDB's Python offline.

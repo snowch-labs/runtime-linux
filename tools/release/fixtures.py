@@ -31,7 +31,8 @@ POLICY = {
          'files': ['linux.bin'], 'notices': ['licences/notices/linux'],
          'source': ['complete-corresponding-source.tar.gz']},
         {'name': 'guest', 'title': 'Guest', 'licences': ['GPL-2.0-only', 'MIT'],
-         'files': ['base/*.bin', 'base.json'], 'notices': ['licences/notices/*'],
+         'files': ['base/*.bin', 'base.json'], 'optional': ['c-dev/*.bin', 'c-dev.json', 'packs/*.gz'],
+         'notices': ['licences/notices/*'],
          'source': ['complete-corresponding-source.tar.gz']},
         {'name': 'modules', 'title': 'Modules', 'licences': ['MIT'],
          'files': ['loader.mjs', 'runtime.mjs', 'profile-data.mjs'], 'optional': ['sw.js', 'frame.html', 'frame.mjs', 'offline-manifest.json'],
@@ -45,6 +46,14 @@ POLICY = {
 }
 TEXTS = {'GPL-2.0-only': 'licences/common-licenses/GPL-2', 'MIT': 'LICENSE',
          'LGPL-2.1-or-later': 'licences/supplement/LGPL-2.1'}
+
+# A disk of four blocks: core 0 and 3, an add-on with 1, other with 2.
+BLOCKS = [b'block %d' % i for i in range(4)]
+CDEV = json.dumps({'chunk': 8, 'c-dev': {'size': 32, 'parts': [hashlib.sha256(b).hexdigest() for b in BLOCKS]}},
+                  sort_keys=True).encode()
+SETS = {'about': 'test', 'disk': 'c-dev', 'profile': {'path': 'c-dev.json', 'sha256': hashlib.sha256(CDEV).hexdigest()},
+        'blocks': 4, 'sets': {'core': {'title': 'Core', 'blocks': '0,3'}, 'gdb': {'title': 'GDB', 'blocks': '1'},
+                              'other': {'title': 'Other', 'blocks': '2'}}}
 
 # Supplement build outputs: path in BUILD -> bytes.
 BUILD = {
@@ -98,14 +107,16 @@ def tree(root, state=STATE, address=None):
     address = address or common.base(SITE, VERSION)
     descriptor = {'machine': 'm', 'bytes': len(state), 'raw': 99, 'sha256': sha(state), 'helper': 'h',
                   'encoding': 'gzip', 'staged': True, 'parallel': True, 'ping': True}
-    data = ('export const inventory={},packs={};\nexport const hosted='
+    packs = {'boot': [{'keys': ['base/0', 'c-dev/0']}], 'gcc': [{'keys': ['c-dev/3']}]}
+    data = ('export const inventory={},packs=' + json.dumps(packs) + ';\nexport const hosted='
             + json.dumps(json.dumps([address, descriptor])) + ';\n')
     files = {
         'index.html': RC4_INDEX, 'LICENSE': b'MIT licence\n', 'licences/common-licenses/GPL-2': b'GPL-2 text\n',
         'licences/notices/linux': b'linux notice\n', 'licences/notices/libc6': b'libc notice\n',
         'linux.bin': b'kernel', 'base.json': b'{}', 'base/0.bin': b'block0', 'base/1.bin': b'block1',
         'loader.mjs': b'// loader\n', 'runtime.mjs': b'// runtime\n', 'profile-data.mjs': data.encode(),
-        'prepared.gz': state,
+        'prepared.gz': state, 'c-dev.json': CDEV, 'packs/p.gz': b'pack',
+        **{f'c-dev/{i}.bin': b for i, b in enumerate(BLOCKS)},
     }
     write(root, files)
     common.write_sums(root)

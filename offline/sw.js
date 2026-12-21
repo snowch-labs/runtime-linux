@@ -162,6 +162,10 @@ async function answer(event, request, url) {
   try {
     response = await fetch(request);
   } catch (error) {
+    // A pack is optional: without it the loader reads the same blocks, all
+    // in core, one by one. A 504 is an answer it does without. Not reported
+    // as missing.
+    if (path.startsWith(SCOPE + 'packs/')) return new Response(null, {status: 504});
     // Tell the page before the fetch fails, so the message comes first.
     await missing(event, path).catch(() => {});
     throw error;
