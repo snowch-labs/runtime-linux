@@ -1,4 +1,9 @@
+// SPDX-License-Identifier: MIT
 // rc.2 lab-agent protocol on ttyS1. Only one outstanding request per guest.
+//
+// Ported from shared's templates/browser-linux/site/guest.mjs at
+// e1382c1aeb0f15947f680edb66516131026f79d4, under shared's MIT licence.
+// Changed from that file: PRELUDE, with PYTHONDONTWRITEBYTECODE=1.
 const encoder = new TextEncoder();
 const decode = text => new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
 

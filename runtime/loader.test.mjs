@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+// Ported from shared's platform/experiments/rc5-profile/loader.test.mjs at
+// e1382c1aeb0f15947f680edb66516131026f79d4, under shared's MIT licence.
+// Changed from that file: a fixture with packs, and the tests from "a restore
+// with no progress" on.
 import {gzipSync} from 'node:zlib';
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 // RC.5 API v1 consumes the immutable RC.4 C machine format.
+//
+// Ported from shared's platform/experiments/rc5-profile/loader.mjs at
+// e1382c1aeb0f15947f680edb66516131026f79d4, under shared's MIT licence.
+// Changed from that file (v0.2.0-rc.2):
+// - tryPrepared() gives up after STALL_MS with no progress, or LIMIT_MS in
+//   all, instead of 15 seconds in all. create() takes a progress callback.
+// - An optional pack that cannot be fetched at all counts as absent.
 import * as profile from './profile-data.mjs';
 const {inventory, packs} = profile;
 export const profileVersion = 1;

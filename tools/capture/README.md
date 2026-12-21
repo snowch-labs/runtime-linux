@@ -281,10 +281,10 @@ and path. Preflight compares each copy with its source.
 
 | File | Kind | Source |
 | --- | --- | --- |
-| `runtime/loader.mjs` and `loader.test.mjs` | copy | shared `platform/experiments/rc5-profile/` |
+| `runtime/loader.mjs` and `loader.test.mjs` | port (a copy up to v0.2.0-rc.1) | shared `platform/experiments/rc5-profile/` |
 | `runtime/session.mjs` and `session.test.mjs` | copy | the same folder |
 | `runtime/ping.mjs` and `ping.test.mjs` | copy | shared `platform/experiments/rc6/` |
-| `runtime/guest.mjs` | copy | shared `templates/browser-linux/site/guest.mjs` |
+| `runtime/guest.mjs` | port (a copy up to v0.2.0-rc.1) | shared `templates/browser-linux/site/guest.mjs` |
 | `runtime/runtime.mjs` | port | shared `platform/experiments/rc6/runtime.mjs` |
 | `tools/capture/capture.mjs` | port | shared `rc6/runtime.mjs` capture, C Foundry `experiments/rc6/bench.cjs` prepare and `install.mjs` |
 | `tools/capture/stage.cjs` | port | shared `rc6/fixture.cjs` and `static.cjs`, C Foundry `experiments/rc6/compiler.cjs` |
