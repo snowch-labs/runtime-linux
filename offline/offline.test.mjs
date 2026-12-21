@@ -10,8 +10,10 @@ import * as frame from './frame.mjs';
 const BASE = 'https://example.test/runtime-linux/v0.2.0-rc.1/';
 const VERSION = 'v0.2.0-rc.1';
 const sha = (b) => createHash('sha256').update(b).digest('hex');
-const FILES = {'loader.mjs': 'loader', 'prepared.gz': 'state'.repeat(100), 'index.html': '<p>notices',
+const MODULES = Object.fromEntries(frame.START_MODULES.map((name) => [name, 'module ' + name]));
+const FILES = {...MODULES, 'loader.mjs': 'loader', 'prepared.gz': 'state'.repeat(100), 'index.html': '<p>notices',
   'licences/MIT': 'mit', 'SHA256SUMS': 'sums'};
+const COUNT = Object.keys(FILES).length;
 const manifestOf = (files) => ({runtime: 'runtime-linux', version: VERSION,
   files: Object.entries(files).map(([path, text]) => ({path, size: Buffer.byteLength(text), sha256: sha(text)}))});
 const bytes = (value) => new TextEncoder().encode(JSON.stringify(value));
@@ -71,7 +73,7 @@ const noSleep = async () => {};
 
 test('the manifest is checked before anything is saved', () => {
   const good = manifestOf(FILES);
-  assert.equal(frame.readManifest(bytes(good), VERSION).files.length, 5);
+  assert.equal(frame.readManifest(bytes(good), VERSION).files.length, COUNT);
   for (const bad of [{...good, version: 'v0.1.0'}, {...good, files: []},
     {...good, files: [{path: '../x', size: 1, sha256: '0'.repeat(64)}]},
     {...good, files: [{path: '/x', size: 1, sha256: '0'.repeat(64)}]},
@@ -87,7 +89,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-linux', version: VERSION, base: BASE, saved: 'none'});
   const first = await commands.save({});
   assert.equal(first.complete, true);
-  assert.equal(first.fetched, 5);
+  assert.equal(first.fetched, COUNT);
   const cache = caches.all.get(frame.cacheName(BASE));
   assert.ok(cache.map.has(BASE + frame.MANIFEST));
   assert.equal(cache.map.has(new URL('../status.json', BASE).href), false, 'status.json is never stored');
@@ -101,7 +103,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   assert.deepEqual([checked.damaged, checked.missing], [['loader.mjs'], ['licences/MIT']]);
   assert.equal((await commands.hello()).saved, 'partial');
   const repair = await commands.save({});
-  assert.deepEqual([repair.reused, repair.fetched, repair.replaced, repair.complete], [3, 2, 1, true]);
+  assert.deepEqual([repair.reused, repair.fetched, repair.replaced, repair.complete], [COUNT - 2, 2, 1, true]);
 });
 
 test('a file that does not match its digest is not stored', async () => {
@@ -168,9 +170,23 @@ test('status decides whether a saved copy starts', async () => {
   const offline = frame.commands({...t.env, fetcher: async () => { throw TypeError('offline'); }});
   const started = await offline.start();
   assert.deepEqual([started.restored, started.saved, started.status.state], [true, 'complete', 'unknown']);
+  assert.equal(started.checked.modules, frame.START_MODULES.length);
   assert.equal((await offline.run({script: 'true'})).out, 'ran true');
   assert.deepEqual(await offline.stop(), {stopped: true});
   await assert.rejects(offline.run({script: 'true'}), {code: 'not-started'});
+});
+
+test('a saved copy with a changed start module does not start', async () => {
+  const t = env();
+  await frame.commands(t.env).save({});
+  const cache = t.caches.all.get(frame.cacheName(BASE));
+  cache.map.set(BASE + 'loader.mjs', new TextEncoder().encode('changed by another page'));
+  await assert.rejects(frame.commands(t.env).start(), {code: 'damaged', detail: {damaged: ['loader.mjs']}});
+  assert.equal(t.launched, 0);
+  // A missing module is fetched from the network, as any missing file.
+  cache.map.delete(BASE + 'loader.mjs');
+  assert.equal((await frame.commands(t.env).start()).saved, 'partial');
+  assert.equal(t.launched, 1);
 });
 
 test('a start without a saved copy does not read status.json', async () => {
@@ -216,8 +232,9 @@ function worker(saved) {
 }
 
 test('the worker serves the saved copy in its scope and nothing else', async () => {
-  const w = worker(new Set([BASE + 'loader.mjs']));
+  const w = worker(new Set([BASE + 'loader.mjs', BASE + 'index.html']));
   assert.equal(await w.request(BASE + 'loader.mjs'), 'saved ' + BASE + 'loader.mjs');
+  assert.equal(await w.request(BASE), 'saved ' + BASE + 'index.html', 'the folder address is the notices page');
   assert.equal(await w.request(BASE + 'loader.mjs?x=1'), 'saved ' + BASE + 'loader.mjs');
   assert.equal(await w.request(BASE + 'runtime.mjs'), 'network');
   assert.deepEqual(w.toNetwork, [BASE + 'runtime.mjs']);

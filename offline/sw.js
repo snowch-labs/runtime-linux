@@ -23,12 +23,14 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET' || request.headers.has(SAVE_HEADER)) return;
   const url = new URL(request.url);
-  if (url.origin + url.pathname === SCOPE || !url.href.startsWith(SCOPE)) return;
+  if (!url.href.startsWith(SCOPE)) return;
   event.respondWith(answer(request, url));
 });
 
 async function answer(request, url) {
+  // The folder address is the notices page, as Pages serves it.
+  const path = url.origin + url.pathname === SCOPE ? SCOPE + 'index.html' : url.origin + url.pathname;
   // cacheName does not create the cache, so a visitor who never saved keeps none.
-  const saved = await self.caches.match(url.origin + url.pathname, {cacheName: CACHE});
+  const saved = await self.caches.match(path, {cacheName: CACHE});
   return saved || fetch(request);
 }

@@ -8,8 +8,8 @@ licence in `LICENSE`. None is copied from another repository, so
 
 | File | Served as | What it does |
 | --- | --- | --- |
-| `sw.js` | `sw.js`, copied | The runtime's service worker. Its scope is the version folder. It answers a request from the saved copy when the copy has the file, and sends the rest to the network. It never saves anything, and never sees `status.json`, which is outside its scope. |
-| `frame.html` | `frame.html`, filled in | The page a course loads in a same-origin frame to start the runtime. It shows the runtime name and version and a link to the notices page as static HTML. Beside its save button it offers the source files, with size and SHA-256, the offline archive, the release page and the reporting route as plain links. |
+| `sw.js` | `sw.js`, copied | The runtime's service worker. Its scope is the version folder. It answers a request from the saved copy when the copy has the file, and sends the rest to the network. The folder address itself answers with the saved `index.html`, the notices page. It never saves anything, and never sees `status.json`, which is outside its scope. |
+| `frame.html` | `frame.html`, filled in | The page a course loads in a same-origin frame to start the runtime. It shows the runtime name and version and a link to the notices page as static HTML. Beside its save button it offers the source files, with size and SHA-256, the offline archive, the release page and the reporting route as plain links. The archive holds `frame.html`, so `frame.html` cannot give the archive's own size and SHA-256. It says that the release page lists them. |
 | `frame.mjs` | `frame.mjs`, copied | The frame's module. It registers the worker, saves and checks the copy, reads `status.json`, starts the runtime and runs commands for the course. |
 | none | `offline-manifest.json` | Written by `tools/release/offline_files.py`: path, size and SHA-256 of every file in the version folder except itself. |
 
@@ -66,8 +66,36 @@ online, it first reads `status.json`:
 
 These checks only decide what the project's own page starts. They never
 delete or change saved files. Removal is only on the learner's request.
-Before a start the frame checks that every file is present. `save` and
-`verify` check the bytes.
+
+What is checked, and when:
+
+- `save` and `verify` check the size and SHA-256 of every saved file.
+- Before a start from a saved copy, the frame checks that every file is
+  present. It then checks the SHA-256 of the six modules the start
+  imports (`START_MODULES`) against the saved manifest, and refuses with
+  `damaged` if one differs. These are a few small files.
+- The loader checks the SHA-256 of every other file it fetches against
+  `profile-data.mjs`, snapshot included.
+- `sw.js` and `frame.mjs` are not checked at a start, because they are
+  the code that runs the check.
+
+Every page on `snowch-labs.github.io` can read and write this cache
+(contract section 3). Every page there is the project's own, so this is
+an accepted risk. The start check stops a changed module from running,
+but it is not a security boundary.
+
+## Pages that frame the frame
+
+The frame accepts `connect` only from its own origin and only from the
+window that embeds it, or from itself when it is not framed. A course
+page on the same origin can still script the frame directly. That is a
+property of the shared origin, not a boundary.
+
+Pages cannot send `frame-ancestors`, and a `<meta>` policy cannot set
+it, so a page on another site can frame `frame.html` and lead a learner
+to press Save. The harm is storage use only. A save needs a hosted
+version, fetches only this version's files from this site, and sends
+nothing anywhere. Nothing more is done about it for now.
 
 ## Commands
 

@@ -105,11 +105,17 @@ async function main([site, version]) {
       const r = await fetch('index.html');
       return {status: r.status, heading: (await r.text()).includes('Complete corresponding source')};
     });
+    report.offline.folder = await page.evaluate(async () => {
+      const r = await fetch('./');
+      return {status: r.status, heading: (await r.text()).includes('Complete corresponding source')};
+    });
     report.refused = state.refused;
     assert.equal(report.offline.controlled, true);
     assert.equal(report.offline.hello.result.saved, 'complete');
     assert.equal(report.offline.start.ok, true, JSON.stringify(report.offline.start));
     assert.deepEqual(report.offline.notices, {status: 200, heading: true});
+    assert.deepEqual(report.offline.folder, {status: 200, heading: true});
+    assert.equal(report.offline.start.result.checked.modules, 6);
     assert.equal(report.offline.run.ok, true, JSON.stringify(report.offline.run));
     assert.equal(report.offline.run.result.out, 'sum 55\n');
   } finally {

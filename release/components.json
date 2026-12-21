@@ -98,7 +98,7 @@
       "optional": ["sw.js", "frame.html", "frame.mjs", "offline-manifest.json"],
       "notices": ["LICENSE"],
       "source": ["runtime-linux-source.tar.gz"],
-      "statement": "loader.mjs, session.mjs, ping.mjs and guest.mjs are copied unchanged from the course-and-lab-shared repository, except that the served loader.mjs starts with a three-line directions comment, under its MIT licence, the same terms as LICENSE. runtime.mjs and profile-data.mjs are this repository's own, also MIT, and so are the offline files sw.js, frame.html, frame.mjs and offline-manifest.json, from offline/. The served runtime.mjs starts with the same comment. tools/capture/copies.txt in the source names the commit and path of each copy."
+      "statement": "loader.mjs, session.mjs, ping.mjs and guest.mjs are copied unchanged from the course-and-lab-shared repository, except that the served loader.mjs starts with a three-line directions comment, under its MIT licence, the same terms as LICENSE. runtime.mjs and profile-data.mjs are this repository's own, also MIT, and so are the offline files sw.js, frame.html and frame.mjs, from offline/, and offline-manifest.json, which the build writes. The served runtime.mjs starts with the same comment. tools/capture/copies.txt in the source names the commit and path of each copy."
     },
     {
       "name": "rc4-profiles",

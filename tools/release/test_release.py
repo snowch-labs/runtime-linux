@@ -128,6 +128,7 @@ class RealPolicy(unittest.TestCase):
         self.assertIn('plain GPL-2.0-or-later', library)
         self.assertIn('course-and-lab-shared', rows['runtime-modules']['statement'])
         self.assertIn('three-line directions comment', rows['runtime-modules']['statement'])
+        self.assertIn('offline-manifest.json, which the build writes', rows['runtime-modules']['statement'])
         # The exception text is the one the supplement ships and the pinned tar holds.
         self.assertEqual(texts['GCC-exception-3.1'], 'notices/supplement/GCC-exception-3.1.txt')
         self.assertEqual(sources.IN_TREE['GCC-exception-3.1.txt'], texts['GCC-exception-3.1'])
@@ -478,7 +479,12 @@ class Release(Temp):
                 self.assertIn(f'{size:,} bytes, SHA-256 <code>{pin}</code>', page)
         self.assertIn(common.download(fx.SITE, fx.VERSION, 'runtime-linux-v0.2.0-rc.1-offline.tar'), page)
         self.assertNotIn('{{', page)
-        self.assertIn('Saved for offline use', (folder/'index.html').read_text())
+        notices_page = (folder/'index.html').read_text()
+        self.assertIn('Saved for offline use', notices_page)
+        self.assertIn("It removes one only by the owner's recorded decision in an incident, and then publishes a "
+                      'corrected file beside it.', notices_page)
+        self.assertNotIn('never deletes', notices_page)
+        self.assertIn('the release page lists them', page)
         modules = next(c for c in data['components'] if c['name'] == 'modules')
         for name in offline_files.NAMES:
             self.assertIn(prefix + name, modules['files'])

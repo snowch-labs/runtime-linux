@@ -149,8 +149,25 @@ export async function verify(base, manifest, cache) {
   return {...result, complete: result.ok === result.files};
 }
 
-// A quick check before a start: is every file there? Bytes are checked by
-// save and verify, not on every start.
+// The modules a start imports. The loader checks the SHA-256 of every other
+// file it fetches against profile-data.mjs, so checking these against the
+// saved manifest before a start covers every file the start runs.
+export const START_MODULES = ['runtime.mjs', 'loader.mjs', 'profile-data.mjs', 'session.mjs', 'guest.mjs', 'ping.mjs'];
+
+// Return the start modules whose saved bytes differ from the saved manifest.
+// A module the copy does not hold comes from the network, as any missing file.
+export async function damagedModules(base, manifest, cache) {
+  const bad = [];
+  for (const name of START_MODULES) {
+    const entry = manifest.files.find((f) => f.path === name);
+    const hit = entry && await cache.match(new URL(name, base).href);
+    if (!entry || (hit && !await matches(entry, await hit.arrayBuffer()))) bad.push(name);
+  }
+  return bad;
+}
+
+// A quick check before a start: is every file there? All bytes are checked by
+// save and verify; a start checks only the start modules' bytes.
 export async function present(base, manifest, cache) {
   const have = new Set((await cache.keys()).map((r) => r.url));
   return manifest.files.every((f) => have.has(new URL(f.path, base).href));
@@ -177,7 +194,7 @@ export function commands(env) {
     const cache = await open();
     const manifest = await savedManifest(base, version, cache);
     if (!manifest) return {saved: 'none'};
-    return {saved: await present(base, manifest, cache) ? 'complete' : 'partial', manifest};
+    return {saved: await present(base, manifest, cache) ? 'complete' : 'partial', manifest, cache};
   }
   return {
     async hello() {
@@ -214,18 +231,23 @@ export function commands(env) {
     // when it can be read, has not withdrawn this version for a rights reason.
     async start() {
       if (running) return {version, restored: running.restored, already: true};
-      const {saved: state} = await saved();
-      let judged = null;
+      const {saved: state, manifest, cache} = await saved();
+      let judged = null, checked = null;
       if (state !== 'none') {
         judged = judge((await readStatus(base, version, env.fetcher)).entry);
         if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
+        const started = Date.now();
+        const bad = await damagedModules(base, manifest, cache);
+        if (bad.length) throw new Refused('damaged',
+          'The saved copy is damaged: ' + bad.join(', ') + '. Save again to repair it.', {damaged: bad});
+        checked = {modules: START_MODULES.length, ms: Date.now() - started};
       }
       const runtime = await env.importRuntime();
       const owner = new AbortController();
       let failure = null;
       const {vm, guest, restored} = await runtime.launch(owner.signal, (e) => { failure = String(e?.message || e); });
       running = {vm, guest, restored, owner};
-      return {version, restored, saved: state, status: judged, fallback: failure};
+      return {version, restored, saved: state, status: judged, checked, fallback: failure};
     },
     // Run a shell script in the guest. One at a time.
     run({script, input = ''}) {
@@ -297,7 +319,9 @@ function page() {
     }
   });
   addEventListener('message', (event) => {
-    if (event.origin !== location.origin || event.data?.type !== 'connect' || !event.ports[0]) return;
+    // Only the embedding page, or this page when it is not framed, may connect.
+    if (event.origin !== location.origin || event.source !== parent || event.data?.type !== 'connect' ||
+        !event.ports[0]) return;
     serve(event.ports[0], handlers);
     event.ports[0].postMessage({id: 0, ok: true, result: {connected: true, version}});
   });
