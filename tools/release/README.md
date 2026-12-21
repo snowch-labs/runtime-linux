@@ -107,7 +107,8 @@ tree in `testdata/tree-names.txt`.
 
 Release notes live in `release/notes/`. Placeholders such as
 `{{files}}` and `{{inventory_sha256}}` are filled from the built files,
-and `{{snapshot_run}}` and `{{snapshot_sha256}}` from `expect.snapshot`.
+and `{{snapshot_run}}`, `{{snapshot_url}}` and `{{snapshot_sha256}}` from
+`expect.snapshot`.
 The notes must keep both warnings.
 
 ## The reviewed capture

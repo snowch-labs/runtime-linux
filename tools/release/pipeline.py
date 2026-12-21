@@ -246,14 +246,15 @@ def reviewed(report, snap, run=None, now=None, pin=SUPPLEMENT_PIN):
             and sup.get('sha256') == tar[0] and type(sup.get('bytes')) is int and isinstance(sup.get('url'), str)
             and f"/{REPO}/actions/runs/{snap['run']}/artifacts/" in sup['url'],
             'The capture source list does not name the pinned supplement source of its run')
-    base, carried = sources.get('base'), sources.get('base_release_file')
-    require(isinstance(base, dict) and base.get('sha256') == assemble.FILES[assemble.SOURCE][2]
-            and isinstance(carried, dict) and carried.get('name') == assemble.BASE_NAME
-            and carried.get('sha256') == assemble.BASE[1] and carried.get('bytes') == assemble.BASE[0],
+    rc4 = assemble.rc4()
+    require(sources.get('base') == rc4['source']
+            and sources.get('base_release_file') == {'name': assemble.BASE_NAME, 'bytes': assemble.BASE[0],
+                                                     'sha256': assemble.BASE[1]},
             'The capture source list names another base source')
-    require(isinstance(sources.get('repository'), dict) and sources['repository'].get('commit') == s['commit']
-            and sources.get('notices') and sources.get('licences'),
-            'The capture source list lacks the repository, notices or licence texts')
+    require(sources.get('notices') == rc4['notices'] and sources.get('licences') == rc4['licences'],
+            'The capture source list names other rc.4 notices or licence texts')
+    require(isinstance(sources.get('repository'), dict) and sources['repository'].get('commit') == s['commit'],
+            'The capture source list lacks the repository at the capture commit')
     return d
 
 
@@ -329,7 +330,8 @@ def render(m, built, sha, template):
                   inventory_sha256=built['inventory.json'][1], notices=common.base(SITE, v) + 'index.html',
                   base=common.base(SITE, v), files='| File | Bytes | SHA-256 |\n|---|---|---|\n' + rows,
                   signer=SIGNER, snapshot_run=str(m['expect']['snapshot']['run']),
-                  snapshot_sha256=m['expect']['snapshot']['sha256'])
+                  snapshot_sha256=m['expect']['snapshot']['sha256'],
+                  snapshot_url=f"https://github.com/{REPO}/actions/runs/{m['expect']['snapshot']['run']}")
     notes = template.replace('\r\n', '\n').strip()
     for key, value in values.items():
         notes = notes.replace('{{' + key + '}}', value)

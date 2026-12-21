@@ -197,12 +197,11 @@ def report(descriptor=None, objects=None):
                 'supplement': {'artifact': 'supplement-source', 'file': sup[1], 'bytes': 1, 'sha256': sup[0],
                                'readme': 'supplement-README.md',
                                'url': f'https://github.com/{pipeline.REPO}/actions/runs/77/artifacts/5'},
-                'base': {'name': 'complete-corresponding-source.tar',
-                         'sha256': pipeline.assemble.FILES[pipeline.assemble.SOURCE][2]},
+                'base': pipeline.assemble.rc4()['source'],
                 'base_release_file': {'name': pipeline.assemble.BASE_NAME, 'bytes': pipeline.assemble.BASE[0],
                                       'sha256': pipeline.assemble.BASE[1]},
                 'repository': {'commit': CAPTURE_SHA},
-                'notices': {'page': 'p'}, 'licences': {'page': 'l'},
+                'notices': pipeline.assemble.rc4()['notices'], 'licences': pipeline.assemble.rc4()['licences'],
             },
         },
     }
@@ -254,8 +253,11 @@ class Snapshot(Temp):
                 (('digest', 'sources', 'supplement', 'url'),
                  f'https://github.com/{pipeline.REPO}/actions/runs/78/artifacts/5', 'pinned supplement'),
                 (('digest', 'sources', 'base_release_file', 'sha256'), '0' * 64, 'another base'),
+                (('digest', 'sources', 'base', 'url'), 'https://example.org/x', 'another base'),
                 (('digest', 'sources', 'repository', 'commit'), 'd' * 40, 'lacks the repository'),
-                (('digest', 'sources', 'licences'), None, 'lacks the repository')):
+                (('digest', 'sources', 'licences'), None, 'other rc.4 notices'),
+                (('digest', 'sources', 'notices', 'page'), 'https://example.org/', 'other rc.4 notices'),
+                (('digest', 'sources', 'licences', 'bundle', 'url'), 'https://example.org/', 'other rc.4 notices')):
             with self.subTest(path=path, value=value):
                 with self.assertRaisesRegex(ValueError, message):
                     pipeline.reviewed(broken(path, value), PIN, Api().run, NOW)
