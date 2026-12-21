@@ -95,6 +95,13 @@ the files listed in `tools/supplement/copies.txt` and
 `tools/capture/copies.txt`, which CI compares with their sources at the
 commits listed there.
 
+`runtime/loader.mjs`, `loader.test.mjs`, `guest.mjs` and `runtime.mjs`
+are ports, not copies. This repository owns them and changes them here.
+Their first lines name the shared file, commit and licence they came from,
+and what changed. `tools/capture/stage.test.cjs` lists them. A change to
+them is a capture-path change like any other: it needs a new capture and
+review.
+
 ## Base assembly
 
 `tools/base/assemble.py` builds the runtime's base tree and base source
