@@ -77,8 +77,6 @@ python3 -B -m unittest discover -s tools/checks
 python3 -B -m unittest discover -s tools/base
 python3 -B -m unittest discover -s tools/supplement
 python3 -B -m unittest discover -s tools/release
-node --test 'tools/release/*.test.cjs'
-for file in tools/release/*.cjs; do node --check "$file"; done
 node --test 'runtime/*.test.mjs' 'tools/capture/*.test.*'
 for file in tools/capture/*.cjs; do node --check "$file"; done
 python3 -B tools/checks/release_state.py
@@ -175,10 +173,14 @@ the contract's table, and every action is pinned by commit.
   a push to `main`. `pipeline.py plan` does nothing when the manifest is
   null. Otherwise it finds the capture run that `expect.snapshot` names.
   The run must be `capture.yml` on `main` and have passed, and no file
-  that makes the snapshot may have changed since. Its artifact `snapshot`
-  must hold the reviewed `prepared.gz`. The build assembles the base,
-  rebuilds the supplement, seals that snapshot into the tree with
-  `seal.cjs` without capturing again, and runs `make.py`. The publish job
+  under the capture paths, `.md` files included, may have changed since.
+  Its artifact `snapshot` must hold the reviewed `prepared.gz`, and its
+  report must show a clean scan, the pinned supplement source and a
+  source kept longer than the snapshot. A release must start at least 6
+  hours before the snapshot artifact expires: 89 days after a capture on
+  `main`. The build assembles the base, rebuilds the supplement, carries
+  that snapshot into the tree with `tools/capture/carry.cjs` without
+  capturing again, and runs `make.py`. The publish job
   attests every file, publishes them together as a prerelease and checks
   every anonymous download. On a definite failure it removes only the
   offline archive. Source files stay.

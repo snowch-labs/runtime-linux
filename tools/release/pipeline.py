@@ -15,11 +15,13 @@ runs once the push checks for that commit pass.
 Commands, each run by one job of release.yml:
   plan     decide: none, build or verify; find the reviewed snapshot artifact
   artifact RUN ID DEST  download that artifact with the job's token, unpack it and check it
-  snapshot DIR  check an unpacked capture artifact against the manifest pin
+  snapshot DIR  check an unpacked capture artifact against the manifest pin, and
+           that this commit holds the capture files the report names
   record   after the build: record what was built, for the publish job
   stage    before anything changes: check the built files, name the attest subjects
   publish  publish every file as a prerelease and verify anonymous downloads, or verify again
 """
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -39,6 +41,7 @@ import inventory as inv
 ROOT = common.ROOT
 sys.path.insert(0, str(ROOT/'tools'/'checks'))
 sys.path.insert(0, str(ROOT/'tools'/'base'))
+import assemble  # noqa: E402
 import fetch  # noqa: E402
 import release_state  # noqa: E402
 
@@ -56,8 +59,18 @@ BOT = 'github-actions[bot]'
 MARK = 'Do not publish. Release pipeline draft'
 WARNINGS = ('Use trusted code only', 'Keep secrets out of the guest')
 # Files whose change after the capture means the release commit no longer holds the
-# capture scripts that made the snapshot. Markdown is left out.
-CAPTURE_PATHS = ('runtime/', 'tools/capture/', 'tools/base/', 'tools/supplement/', CAPTURE)
+# capture scripts that made the snapshot. .md files count: the supplement README is
+# inside the pinned source tar. The same paths as SOURCE in tools/capture/capture.cjs.
+CAPTURE_PATHS = ('runtime/', 'tools/base/', 'tools/capture/', 'tools/supplement/', 'release/site.json', CAPTURE)
+SOURCE_PATHS = tuple(p.rstrip('/') for p in CAPTURE_PATHS)
+SUPPLEMENT_PIN = ROOT/'tools'/'supplement'/'source.sha256'
+# GitHub keeps a public repository's artifacts at most 90 days. The capture keeps
+# the snapshot fewer days than its source.
+MAX_RETENTION = 90
+# Plan, build and publish take at most 20 + 90 + 120 minutes. The snapshot
+# artifact must outlive them, so a release starts at least 6 hours before it expires.
+MARGIN = 6 * 3600
+DAY = 24 * 3600
 MAX_ASSET = 2 * 1024**3
 READS, READ_WAIT = 7, 10
 PROOF_TRIES, PROOF_WAIT = 3, 10
@@ -143,10 +156,22 @@ def tagged(read, tag):
 
 
 def affects(name):
-    return name.startswith(CAPTURE_PATHS) and not name.endswith('.md')
+    return name.startswith(CAPTURE_PATHS)
 
 
-def located(read, snap, sha):
+def when(value):
+    """A GitHub timestamp, such as 2026-12-21T05:34:13Z, in seconds."""
+    require(isinstance(value, str) and value.endswith('Z'), 'Unexpected time ' + repr(value))
+    return datetime.fromisoformat(value[:-1] + '+00:00').timestamp()
+
+
+def in_time(expires, now):
+    require(now + MARGIN < when(expires),
+            f'The snapshot artifact expires at {expires}. A release must start at least 6 hours before. '
+            'Capture again, and the licensing review must check the new snapshot.')
+
+
+def located(read, snap, sha, now=None):
     """Find the reviewed capture artifact. Fail closed on anything unexpected.
 
     The capture run must be capture.yml on main of this repository, by hand or
@@ -154,8 +179,10 @@ def located(read, snap, sha):
     commit, and no file that makes the snapshot may have changed since, so the
     release commit holds the capture scripts that made it (section 2,
     "Snapshot"). The run must have exactly one unexpired artifact named
-    snapshot. Its bytes are checked after download by `snapshot`.
+    snapshot, and it must not expire within 6 hours. Its bytes are checked
+    after download by `snapshot`.
     """
+    now = time.time() if now is None else now
     run = read(f"actions/runs/{snap['run']}")
     expected = dict(id=snap['run'], path=CAPTURE, head_branch='main', status='completed', conclusion='success')
     require(all(run.get(k) == v for k, v in expected.items())
@@ -176,11 +203,73 @@ def located(read, snap, sha):
     art = found[0]
     require(art['expired'] is False and art['workflow_run']['id'] == snap['run'],
             'The snapshot artifact has expired. The licensing review must check a new capture.')
+    in_time(art['expires_at'], now)
     return dict(run=snap['run'], artifact=art['id'], head=head)
 
 
-def snapshot(folder, snap):
-    """The downloaded artifact holds the reviewed prepared.gz and the report that sealed it."""
+def reviewed(report, snap, run=None, now=None, pin=SUPPLEMENT_PIN):
+    """Check the capture report's digest: the snapshot, the run that kept it, how long
+    it keeps the snapshot and its source, the state scan and the source list.
+
+    With run, the capture run as the API gives it: the digest must name its commit,
+    and the release must start at least 6 hours before the snapshot's retention ends.
+    """
+    d = report.get('digest')
+    require(isinstance(d, dict), 'The capture report has no digest')
+    require(d.get('artifact') == ARTIFACT and d.get('prepared.gz') == {'bytes': snap['size'], 'sha256': snap['sha256']},
+            'The capture digest names another snapshot')
+    scan = report.get('scan')
+    require(isinstance(scan, dict) and scan.get('clean') is True, 'The capture report has no clean state scan')
+    r = d.get('run')
+    require(isinstance(r, dict) and r.get('id') == snap['run'] and r.get('repository') == REPO,
+            'The capture digest is from another run')
+    keep, source_keep = r.get('retention_days'), r.get('source_retention_days')
+    require(type(keep) is int and type(source_keep) is int and 1 <= keep < source_keep <= MAX_RETENTION,
+            f'The capture run must keep the source longer than the snapshot, at most {MAX_RETENTION} days')
+    s = d.get('source')
+    require(isinstance(s, dict) and s.get('clean') is True and isinstance(s.get('commit'), str)
+            and common.COMMIT.fullmatch(s['commit']) and isinstance(s.get('objects'), dict)
+            and sorted(s['objects']) == sorted(SOURCE_PATHS),
+            'The capture digest does not name the files that made the snapshot')
+    if run is not None:
+        require(s['commit'] == run['head_sha'], 'The capture digest names another commit than its run')
+        now = time.time() if now is None else now
+        require(now + MARGIN < when(run['created_at']) + keep * DAY,
+                f'The snapshot is kept {keep} days from {run["created_at"]}. A release must start at least '
+                '6 hours before that ends. Capture again, and the licensing review must check the new snapshot.')
+    sources = d.get('sources')
+    require(isinstance(sources, dict), 'The capture digest has no source list')
+    tar = pin.read_text().split()
+    sup = sources.get('supplement')
+    require(len(tar) == 2 and tar[1] == 'supplement-source.tar' and isinstance(sup, dict)
+            and sup.get('artifact') == 'supplement-source' and sup.get('file') == tar[1]
+            and sup.get('sha256') == tar[0] and type(sup.get('bytes')) is int and isinstance(sup.get('url'), str)
+            and f"/{REPO}/actions/runs/{snap['run']}/artifacts/" in sup['url'],
+            'The capture source list does not name the pinned supplement source of its run')
+    base, carried = sources.get('base'), sources.get('base_release_file')
+    require(isinstance(base, dict) and base.get('sha256') == assemble.FILES[assemble.SOURCE][2]
+            and isinstance(carried, dict) and carried.get('name') == assemble.BASE_NAME
+            and carried.get('sha256') == assemble.BASE[1] and carried.get('bytes') == assemble.BASE[0],
+            'The capture source list names another base source')
+    require(isinstance(sources.get('repository'), dict) and sources['repository'].get('commit') == s['commit']
+            and sources.get('notices') and sources.get('licences'),
+            'The capture source list lacks the repository, notices or licence texts')
+    return d
+
+
+def unchanged(objects, root=ROOT):
+    """This commit holds the capture files the report names, git object by git object."""
+    for name in SOURCE_PATHS:
+        here = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', 'HEAD:' + name],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        require(here == objects[name], f'{name} differs from the capture commit. Capture again.')
+
+
+def snapshot(folder, snap, run=None, now=None, root=None):
+    """The downloaded artifact holds the reviewed prepared.gz and the report that sealed it.
+
+    run and now: see reviewed. With root, that checkout must hold the capture files.
+    """
     folder = Path(folder)
     require(sorted(p.name for p in folder.iterdir()) == sorted(ARTIFACT_FILES), 'Unexpected artifact files')
     state = folder/'prepared.gz'
@@ -190,6 +279,9 @@ def snapshot(folder, snap):
     descriptor = report['stage']['descriptor']
     require(descriptor['sha256'] == snap['sha256'] and descriptor['bytes'] == snap['size'],
             'The capture report names another snapshot')
+    digest = reviewed(report, snap, run, now)
+    if root is not None:
+        unchanged(digest['source']['objects'], root)
     return descriptor
 
 
@@ -209,17 +301,20 @@ def unpack(path, dest):
     return dest
 
 
-def artifact(read, run, art, dest, snap, env):
+def artifact(read, run, art, dest, snap, env, now=None):
     """Download the capture artifact by id, after checking it belongs to the planned run."""
+    now = time.time() if now is None else now
     row = read(f'actions/artifacts/{art}')
     require(row['id'] == art and row['name'] == ARTIFACT and row['expired'] is False
             and row['workflow_run']['id'] == run == snap['run'], 'The artifact is not the planned one')
+    in_time(row['expires_at'], now)
+    captured = read(f'actions/runs/{run}')
     with tempfile.TemporaryDirectory(dir=env.get('RUNNER_TEMP') or None) as tmp:
         zipped = Path(tmp)/'snapshot.zip'
         with open(zipped, 'xb') as out:
             subprocess.run(['gh', 'api', f'repos/{REPO}/actions/artifacts/{art}/zip'], stdout=out, check=True)
         unpack(zipped, dest)
-    return snapshot(dest, snap)
+    return snapshot(dest, snap, captured, now)
 
 
 def notes_template(m, root=ROOT):
@@ -233,7 +328,8 @@ def render(m, built, sha, template):
     values = dict(tag=common.tag(SITE, v), version=v, title=m['title'], commit=sha,
                   inventory_sha256=built['inventory.json'][1], notices=common.base(SITE, v) + 'index.html',
                   base=common.base(SITE, v), files='| File | Bytes | SHA-256 |\n|---|---|---|\n' + rows,
-                  signer=SIGNER)
+                  signer=SIGNER, snapshot_run=str(m['expect']['snapshot']['run']),
+                  snapshot_sha256=m['expect']['snapshot']['sha256'])
     notes = template.replace('\r\n', '\n').strip()
     for key, value in values.items():
         notes = notes.replace('{{' + key + '}}', value)
@@ -243,7 +339,7 @@ def render(m, built, sha, template):
     return notes
 
 
-def plan(env, read, root=ROOT):
+def plan(env, read, root=ROOT, now=None):
     """Decide what this run does: nothing, build and publish, or verify a published release."""
     identity(env)
     m = manifest(root)
@@ -264,7 +360,7 @@ def plan(env, read, root=ROOT):
         require(not tagged(read, tag), f'Tag {tag} exists but has no published release')
         sample = {n: [1, str(i % 10) * 64] for i, n in enumerate(('inventory.json', 'SHA256SUMS', 'x'))}
         render(m, sample, sha, notes_template(m, root))
-        found = located(read, snap, sha)
+        found = located(read, snap, sha, now)
         out.update(run=found['run'], artifact=found['artifact'])
         action = 'build'
     emit(env, dict(action=action, **out))
@@ -590,7 +686,7 @@ if __name__ == '__main__':
         print(json.dumps(artifact(lambda p: api(p), int(command[1]), int(command[2]), command[3], snap, env)))
     elif command[:1] == ['snapshot'] and len(command) == 2:
         m = manifest()
-        print(json.dumps(snapshot(command[1], m['expect']['snapshot'])))
+        print(json.dumps(snapshot(command[1], m['expect']['snapshot'], root=ROOT)))
     elif command[:1] == ['record'] and len(command) == 2:
         record(env, command[1])
     elif command[:1] == ['stage'] and len(command) == 2:

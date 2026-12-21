@@ -5,6 +5,8 @@ import hashlib
 import http.server
 import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -24,6 +26,8 @@ import watch
 SHA = 'a' * 40
 CAPTURE_SHA = 'b' * 40
 PIN = {'run': 77, 'sha256': fx.sha(fx.STATE), 'size': len(fx.STATE)}
+CREATED, EXPIRES = '2026-12-21T05:34:13Z', '2027-03-20T05:37:04Z'
+NOW = pipeline.when('2027-01-10T00:00:00Z')
 NOTES = ('# {{title}}\n\nUse trusted code only. Keep secrets out of the guest.\n\n'
          'Commit {{commit}}. Notices: {{notices}}\n\n{{files}}\n')
 
@@ -44,10 +48,11 @@ class Api:
         self.releases, self.tags, self.head = list(releases), list(tags), head
         self.run = run or dict(id=77, path=pipeline.CAPTURE, head_branch='main', status='completed',
                                conclusion='success', event='workflow_dispatch', head_sha=CAPTURE_SHA,
+                               created_at=CREATED,
                                repository={'full_name': pipeline.REPO}, head_repository={'full_name': pipeline.REPO})
         self.compare_files = list(compare_files)
         self.artifacts = artifacts if artifacts is not None else [
-            dict(id=9, name='snapshot', expired=False, workflow_run={'id': 77})]
+            dict(id=9, name='snapshot', expired=False, expires_at=EXPIRES, workflow_run={'id': 77})]
 
     def __call__(self, path):
         if path.startswith('compare/'):
@@ -116,7 +121,7 @@ class Identity(unittest.TestCase):
 class Plan(Temp):
     def run_plan(self, api, manifest=None):
         root = Root(self.tmp/'r', manifest if manifest is not None else good_manifest()).root
-        return pipeline.plan(env(GITHUB_OUTPUT=str(self.out)), api, root)
+        return pipeline.plan(env(GITHUB_OUTPUT=str(self.out)), api, root, NOW)
 
     def test_idle(self):
         root = Root(self.tmp/'r', None).root
@@ -124,8 +129,8 @@ class Plan(Temp):
         self.assertEqual(self.outputs(), {'action': 'none'})
 
     def test_build_finds_the_reviewed_artifact(self):
-        self.assertEqual(self.run_plan(Api(compare_files=['README.md', 'tools/release/make.py',
-                                                          'tools/capture/README.md'])), 'build')
+        self.assertEqual(self.run_plan(Api(compare_files=['README.md', 'tools/release/make.py', 'AGENTS.md',
+                                                          'release/manifest.json', 'release/notes/x.md'])), 'build')
         o = self.outputs()
         self.assertEqual((o['action'], o['run'], o['artifact'], o['sha256'], o['size']),
                          ('build', '77', '9', PIN['sha256'], str(PIN['size'])))
@@ -157,7 +162,8 @@ class Plan(Temp):
 
     def test_refuses_capture_files_changed_since(self):
         for name in ('runtime/loader.mjs', 'tools/capture/stage.cjs', 'tools/supplement/build.sh',
-                     '.github/workflows/capture.yml'):
+                     '.github/workflows/capture.yml', 'release/site.json', 'tools/capture/README.md',
+                     'tools/supplement/README.md', 'tools/base/README.md'):
             with self.assertRaisesRegex(ValueError, 'changed since the capture'):
                 self.run_plan(Api(compare_files=[name]))
 
@@ -165,17 +171,110 @@ class Plan(Temp):
         with self.assertRaisesRegex(ValueError, 'Expected one artifact'):
             self.run_plan(Api(artifacts=[]))
         with self.assertRaisesRegex(ValueError, 'expired'):
-            self.run_plan(Api(artifacts=[dict(id=9, name='snapshot', expired=True, workflow_run={'id': 77})]))
+            self.run_plan(Api(artifacts=[dict(id=9, name='snapshot', expired=True, expires_at=EXPIRES,
+                                              workflow_run={'id': 77})]))
+
+    def test_refuses_an_artifact_that_expires_within_6_hours(self):
+        api = Api(artifacts=[dict(id=9, name='snapshot', expired=False, expires_at='2027-01-10T05:59:00Z',
+                                  workflow_run={'id': 77})])
+        with self.assertRaisesRegex(ValueError, 'at least 6 hours'):
+            self.run_plan(api)
+
+
+def report(descriptor=None, objects=None):
+    """A capture report as capture.cjs writes it, with only the fields the pipeline reads."""
+    sup = (pipeline.SUPPLEMENT_PIN).read_text().split()
+    return {
+        'stage': {'descriptor': descriptor or {'sha256': PIN['sha256'], 'bytes': PIN['size'], 'machine': 'm'}},
+        'scan': {'clean': True, 'found': []},
+        'digest': {
+            'artifact': 'snapshot', 'method': 'warm-gcc',
+            'prepared.gz': {'bytes': PIN['size'], 'sha256': PIN['sha256']},
+            'source': {'commit': CAPTURE_SHA, 'clean': True,
+                       'objects': objects or {n: 'c' * 40 for n in pipeline.SOURCE_PATHS}},
+            'run': {'repository': pipeline.REPO, 'id': 77, 'retention_days': 89, 'source_retention_days': 90},
+            'sources': {
+                'supplement': {'artifact': 'supplement-source', 'file': sup[1], 'bytes': 1, 'sha256': sup[0],
+                               'readme': 'supplement-README.md',
+                               'url': f'https://github.com/{pipeline.REPO}/actions/runs/77/artifacts/5'},
+                'base': {'name': 'complete-corresponding-source.tar',
+                         'sha256': pipeline.assemble.FILES[pipeline.assemble.SOURCE][2]},
+                'base_release_file': {'name': pipeline.assemble.BASE_NAME, 'bytes': pipeline.assemble.BASE[0],
+                                      'sha256': pipeline.assemble.BASE[1]},
+                'repository': {'commit': CAPTURE_SHA},
+                'notices': {'page': 'p'}, 'licences': {'page': 'l'},
+            },
+        },
+    }
+
+
+def objects_here():
+    git = lambda name: subprocess.run(['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD:' + name],  # noqa: E731
+                                      capture_output=True, text=True, check=True).stdout.strip()
+    return {n: git(n) for n in pipeline.SOURCE_PATHS}
 
 
 class Snapshot(Temp):
-    def artifact(self, state=fx.STATE, descriptor=None):
+    def artifact(self, state=fx.STATE, descriptor=None, data=None):
         folder = self.tmp/'art'
         folder.mkdir()
         (folder/'prepared.gz').write_bytes(state)
-        d = descriptor or {'sha256': fx.sha(fx.STATE), 'bytes': len(fx.STATE), 'machine': 'm'}
-        (folder/'capture.json').write_text(json.dumps({'stage': {'descriptor': d}}))
+        (folder/'capture.json').write_text(json.dumps(data or report(descriptor)))
         return folder
+
+    def test_paths_match_the_capture_source_list(self):
+        listed = (common.ROOT/'tools'/'capture'/'capture.cjs').read_text()
+        line = listed[listed.index('const SOURCE = ['):].split('];', 1)[0]
+        self.assertEqual(sorted(re.findall(r"'([^']+)'", line)), sorted(pipeline.SOURCE_PATHS))
+
+    def test_reads_the_digest(self):
+        good = report()
+        pipeline.reviewed(good, PIN, Api().run, NOW)
+
+        def broken(path, value):
+            r = json.loads(json.dumps(good))
+            *keys, last = path
+            node = r
+            for k in keys:
+                node = node[k]
+            node[last] = value
+            return r
+        for path, value, message in (
+                (('scan', 'clean'), False, 'clean state scan'),
+                (('digest', 'prepared.gz', 'bytes'), 1, 'another snapshot'),
+                (('digest', 'run', 'id'), 78, 'another run'),
+                (('digest', 'run', 'retention_days'), 90, 'longer than the snapshot'),
+                (('digest', 'run', 'source_retention_days'), 91, 'longer than the snapshot'),
+                (('digest', 'run', 'retention_days'), None, 'longer than the snapshot'),
+                (('digest', 'source', 'clean'), False, 'files that made'),
+                (('digest', 'source', 'objects'), {'runtime': 'c' * 40}, 'files that made'),
+                (('digest', 'source', 'commit'), 'd' * 40, 'another commit'),
+                (('digest', 'sources', 'supplement', 'sha256'), '0' * 64, 'pinned supplement'),
+                (('digest', 'sources', 'supplement', 'url'), None, 'pinned supplement'),
+                (('digest', 'sources', 'supplement', 'url'),
+                 f'https://github.com/{pipeline.REPO}/actions/runs/78/artifacts/5', 'pinned supplement'),
+                (('digest', 'sources', 'base_release_file', 'sha256'), '0' * 64, 'another base'),
+                (('digest', 'sources', 'repository', 'commit'), 'd' * 40, 'lacks the repository'),
+                (('digest', 'sources', 'licences'), None, 'lacks the repository')):
+            with self.subTest(path=path, value=value):
+                with self.assertRaisesRegex(ValueError, message):
+                    pipeline.reviewed(broken(path, value), PIN, Api().run, NOW)
+
+    def test_release_within_the_snapshot_retention(self):
+        # Kept 89 days from 2026-12-21T05:34:13Z: until 2027-03-20T05:34:13Z.
+        pipeline.reviewed(report(), PIN, Api().run, pipeline.when('2027-03-19T23:34:12Z'))
+        with self.assertRaisesRegex(ValueError, 'kept 89 days'):
+            pipeline.reviewed(report(), PIN, Api().run, pipeline.when('2027-03-19T23:34:14Z'))
+
+    def test_this_checkout_must_hold_the_capture_files(self):
+        here = objects_here()
+        pipeline.snapshot(self.artifact(data=report(objects=here)), PIN, root=common.ROOT)
+        for name in pipeline.SOURCE_PATHS:
+            with self.subTest(name=name):
+                shutil.rmtree(self.tmp/'art')
+                folder = self.artifact(data=report(objects={**here, name: 'c' * 40}))
+                with self.assertRaisesRegex(ValueError, 'differs from the capture commit'):
+                    pipeline.snapshot(folder, PIN, root=common.ROOT)
 
     def test_good(self):
         self.assertEqual(pipeline.snapshot(self.artifact(), PIN)['machine'], 'm')
@@ -200,10 +299,13 @@ class Snapshot(Temp):
                 pipeline.unpack(bad, self.tmp/'v')
 
     def test_artifact_must_be_the_planned_one(self):
-        row = dict(id=9, name='snapshot', expired=False, workflow_run={'id': 77})
+        row = dict(id=9, name='snapshot', expired=False, expires_at=EXPIRES, workflow_run={'id': 77})
         for change in ({'id': 8}, {'name': 'other'}, {'expired': True}, {'workflow_run': {'id': 78}}):
             with self.assertRaisesRegex(ValueError, 'not the planned one'):
-                pipeline.artifact(lambda p, c=change: {**row, **c}, 77, 9, self.tmp/'d', PIN, {})
+                pipeline.artifact(lambda p, c=change: {**row, **c}, 77, 9, self.tmp/'d', PIN, {}, NOW)
+        with self.assertRaisesRegex(ValueError, 'at least 6 hours'):
+            pipeline.artifact(lambda p: {**row, 'expires_at': '2027-01-10T01:00:00Z'}, 77, 9, self.tmp/'d', PIN,
+                              {}, NOW)
 
     def test_report_for_another_snapshot(self):
         with self.assertRaisesRegex(ValueError, 'another snapshot'):

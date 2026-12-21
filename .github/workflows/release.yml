@@ -88,6 +88,8 @@ jobs:
         with:
           name: reviewed-snapshot
           path: ${{ runner.temp }}/snapshot
+      # The pin, the capture report's digest, and the capture files of this commit,
+      # git object by git object, against the ones the report names.
       - name: Check the snapshot again against the manifest pin
         run: python3 -B tools/release/pipeline.py snapshot "$RUNNER_TEMP/snapshot"
       - name: Assemble the base tree and base source from the release files
@@ -98,11 +100,13 @@ jobs:
           test "$(ls "$RUNNER_TEMP/base/site")" = "$VERSION"
       - name: Rebuild the supplement offline and compare it with its pins
         run: bash tools/supplement/build.sh "$RUNNER_TEMP/supplement"
-      - name: Seal the reviewed snapshot into the tree without capturing again
+      # carry.cjs is the step the capture workflow ran on its own upload. It refuses a
+      # runtime tree or sealed tree that differs from the capture report. It uses the
+      # session helper's pin, which the rebuilt helper matched in the step above.
+      - name: Carry the reviewed snapshot into the tree without capturing again
         run: |
-          node tools/release/seal.cjs "$RUNNER_TEMP/base/site/$VERSION" "$RUNNER_TEMP/supplement/tools" \
-            "$RUNNER_TEMP/snapshot/prepared.gz" "$RUNNER_TEMP/snapshot/capture.json" "$SHA256" "$SIZE" \
-            "$RUNNER_TEMP/sealed"
+          node tools/capture/carry.cjs "$RUNNER_TEMP/base/site/$VERSION" "$RUNNER_TEMP/snapshot" \
+            "$RUNNER_TEMP/sealed" "$SHA256"
       - name: Make the release files
         run: |
           python3 -B tools/release/make.py "$RUNNER_TEMP/sealed/runtime-linux/$VERSION" "$RUNNER_TEMP/supplement" \
