@@ -323,6 +323,11 @@ def notes_template(m, root=ROOT):
     return (root/'release'/m['notes']).read_text()
 
 
+def tidy(text):
+    """Release notes as compared: Unix line ends, no leading or trailing blank space."""
+    return text.replace('\r\n', '\n').strip()
+
+
 def render(m, built, sha, template):
     """Fill the reviewed notes with what was built. built: name -> [size, SHA-256]."""
     v = m['version']
@@ -333,9 +338,12 @@ def render(m, built, sha, template):
                   signer=SIGNER, snapshot_run=str(m['expect']['snapshot']['run']),
                   snapshot_sha256=m['expect']['snapshot']['sha256'],
                   snapshot_url=f"https://github.com/{REPO}/actions/runs/{m['expect']['snapshot']['run']}")
-    notes = template.replace('\r\n', '\n').strip()
+    notes = template
     for key, value in values.items():
         notes = notes.replace('{{' + key + '}}', value)
+    # The same form validate() compares: {{files}} ends in a newline, and
+    # GitHub keeps the body as sent.
+    notes = tidy(notes)
     require('{{' not in notes and '}}' not in notes, 'Unknown placeholder in the release notes')
     require(all(w in notes for w in WARNINGS), 'The release notes must keep both warnings')
     require(all(p in notes for _, p in built.values()), 'The release notes must state every file digest')
@@ -499,7 +507,7 @@ def validate(row, m, c, sha, body, draft):
     v = m['version']
     require(row['tag_name'] == common.tag(SITE, v) and row['target_commitish'] == sha and row['draft'] is draft
             and row['prerelease'] is True and row['name'] == m['title'] and row['author']['login'] == BOT
-            and (body is None or row['body'].replace('\r\n', '\n').strip() == body), 'Release metadata changed')
+            and (body is None or tidy(row['body']) == tidy(body)), 'Release metadata changed')
     seen = set()
     for a in row['assets']:
         n = a['name']
