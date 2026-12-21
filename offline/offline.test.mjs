@@ -148,6 +148,29 @@ test('a file that does not match its digest is not stored', async () => {
   assert.equal(cache.map.has(BASE + 'loader.mjs'), false);
 });
 
+test('a save keeps every notice first, then the manifest, and nothing more if a notice fails', async () => {
+  // The order of the puts: every notice and licence row, the manifest, then the rest.
+  const order = [];
+  const cache = new FakeCache();
+  const put = cache.put.bind(cache);
+  cache.put = async (url, response) => { order.push(url.slice(BASE.length)); return put(url, response); };
+  const manifest = manifestOf(FILES);
+  const result = await frame.save({base: BASE, manifestBytes: bytes(manifest), manifest, cache,
+    fetcher: site().fetcher, sleep: noSleep});
+  assert.equal(result.complete, true);
+  assert.deepEqual(order.slice(0, NOTICES.length).sort(), [...NOTICES].sort());
+  assert.equal(order[NOTICES.length], frame.MANIFEST);
+  assert.equal(order.length, COUNT + 1);
+  // A licence file that cannot be saved: no binary and no manifest are saved.
+  const broken = new FakeCache();
+  const failing = await frame.save({base: BASE, manifestBytes: bytes(manifest), manifest, cache: broken,
+    fetcher: site({answers: {'licences/MIT': [404]}}).fetcher, sleep: noSleep});
+  assert.equal(failing.complete, false);
+  assert.match(failing.errors[0], /licences\/MIT 404/);
+  assert.deepEqual([...broken.map.keys()].map((u) => u.slice(BASE.length)).sort(),
+    NOTICES.filter((n) => n !== 'licences/MIT').sort());
+});
+
 test('503 and network errors are retried, 429 backs off', async () => {
   const s = site({answers: {'prepared.gz': [503, 'throw', 503], 'index.html': [429]}});
   const waits = [];

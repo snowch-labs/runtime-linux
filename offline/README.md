@@ -133,8 +133,12 @@ offline when the fast restore fails.
   this version is hosted and not withdrawn. So a repair or an update never
   fetches a retired or suspended version.
 - It asks for persistent storage, and goes on whatever the answer.
-- It stores the manifest, then every file it lists in one cache for the
-  version folder, the same cache the worker keeps into. Each file is fetched with `cache: 'no-store'` and the
+- It stores every file the manifest lists in one cache for the version
+  folder, the same cache the worker keeps into. As the worker keeps, it
+  stores every notice and licence row first, then the manifest, then the
+  rest. If a notice or licence file cannot be stored, it stores nothing
+  more. So an interrupted save, as on a full device, never holds a binary
+  without its notices. Each file is fetched with `cache: 'no-store'` and the
   `x-runtime-save` header, which the worker leaves to the network. Its
   decoded bytes must have the listed size and SHA-256. Content-Length is
   never used.

@@ -33,6 +33,7 @@ export const SAVE_HEADER = 'x-runtime-save';
 const SAFE = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._+\/-]+$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 export const KINDS = ['runtime', 'notice', 'licence'];
+const NOTICE_KINDS = ['notice', 'licence'];
 
 // The same name as CACHE in sw.js: one cache per version folder.
 export const cacheName = (base) => 'runtime ' + base;
@@ -123,14 +124,16 @@ export async function fetchFile(url, {fetcher = fetch, sleep = wait, tries = 6, 
 
 // Save every file the manifest lists into the version's cache, and the
 // manifest with them. A file already saved is kept if it still verifies,
-// so a repair fetches only what is missing or damaged.
+// so a repair fetches only what is missing or damaged. As the worker
+// keeps (save rule 9): every notice and licence row first, then the
+// manifest, then the rest, and nothing more if a notice could not be
+// saved. So an interrupted save never holds a binary without its notices,
+// and a cache that holds the manifest holds every notice.
 export async function save({base, manifestBytes, manifest, cache, fetcher = fetch, sleep = wait,
   concurrency = 6, progress} = {}) {
-  await cache.put(new URL(MANIFEST, base).href,
-    new Response(manifestBytes, {headers: {'content-type': 'application/json'}}));
   const files = manifest.files;
   const stats = {files: files.length, reused: 0, fetched: 0, replaced: 0, retries: 0, errors: []};
-  let next = 0, done = 0, quota = false;
+  let done = 0, quota = false;
   async function one(entry) {
     const url = new URL(entry.path, base).href;
     const old = await cache.match(url);
@@ -146,20 +149,28 @@ export async function save({base, manifestBytes, manifest, cache, fetcher = fetc
       'x-sha256': entry.sha256}}));
     stats.fetched++;
   }
-  async function lane() {
-    while (next < files.length && !quota) {
-      const entry = files[next++];
-      try {
-        await one(entry);
-      } catch (error) {
-        // The device is full: stop at the first quota error, not after every file.
-        if (error?.name === 'QuotaExceededError') quota = true;
-        stats.errors.push(String(error?.message || error));
+  const failed = (error) => {
+    // The device is full: stop at the first quota error, not after every file.
+    if (error?.name === 'QuotaExceededError') quota = true;
+    stats.errors.push(String(error?.message || error));
+  };
+  async function each(list) {
+    let next = 0;
+    async function lane() {
+      while (next < list.length && !quota) {
+        const entry = list[next++];
+        await one(entry).catch(failed);
+        progress?.(++done, files.length);
       }
-      progress?.(++done, files.length);
     }
+    await Promise.all(Array.from({length: Math.min(concurrency, list.length)}, lane));
   }
-  await Promise.all(Array.from({length: Math.min(concurrency, files.length)}, lane));
+  await each(files.filter((f) => NOTICE_KINDS.includes(f.kind)));
+  if (!stats.errors.length) {
+    await cache.put(new URL(MANIFEST, base).href,
+      new Response(manifestBytes, {headers: {'content-type': 'application/json'}})).catch(failed);
+  }
+  if (!stats.errors.length) await each(files.filter((f) => !NOTICE_KINDS.includes(f.kind)));
   const result = {...stats, complete: stats.errors.length === 0 && !quota, errors: stats.errors.slice(0, 10),
     errorCount: stats.errors.length};
   if (quota) result.code = 'quota';
