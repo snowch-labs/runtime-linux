@@ -170,6 +170,11 @@ What is checked, and when:
   holds against the saved manifest, and refuses with `damaged` if one
   differs. These are a few small files. A module the cache lacks comes
   from the network.
+- Any file in the version's cache counts, with or without a manifest
+  beside it. A cache with files but no manifest gets the same `status.json`
+  read, and its modules are checked against the site's manifest. Offline,
+  with nothing to check them against, it refuses with `damaged`, naming
+  `offline-manifest.json`.
 - The loader checks the SHA-256 of every other file it fetches against
   `profile-data.mjs`, snapshot included.
 - `sw.js` and `frame.mjs` are not checked at a start, because they are

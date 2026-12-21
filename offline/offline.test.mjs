@@ -617,6 +617,33 @@ test('kept files of a version withdrawn for a rights reason do not start, as a s
   assert.deepEqual([started.status.warn, started.status.notice], [true, 'Source check failed.']);
 });
 
+test('kept files without a manifest beside them get the same checks before a start', async () => {
+  // A cache that holds files but lost its manifest, as when an older worker
+  // kept into a cache removed while it lived.
+  const t = env();
+  const w = worker({caches: t.caches});
+  await w.request(BASE + 'runtime.mjs');
+  const cache = t.caches.all.get(frame.cacheName(BASE));
+  cache.map.delete(BASE + frame.MANIFEST);
+  const withdrawn = {versions: {[VERSION]: {state: 'suspended', withdrawn: true, notice: 'Withdrawn for a rights reason.'}}};
+  const blocked = site({status: withdrawn});
+  await assert.rejects(frame.commands({...t.env, fetcher: blocked.fetcher}).start(),
+    {code: 'withdrawn', message: 'Withdrawn for a rights reason.'});
+  assert.equal(t.launched, 0);
+  assert.ok(blocked.log.some((r) => r.url === new URL('../status.json', BASE).href), 'status.json was read');
+  // A changed start module is found against the site's manifest.
+  cache.map.set(BASE + 'runtime.mjs', new TextEncoder().encode('changed by another page'));
+  await assert.rejects(frame.commands(t.env).start(), {code: 'damaged', detail: {damaged: ['runtime.mjs']}});
+  // Offline there is nothing to check the files against, so they do not start.
+  const offline = frame.commands({...t.env, fetcher: async () => { throw TypeError('offline'); }});
+  await assert.rejects(offline.start(), {code: 'damaged', detail: {damaged: [frame.MANIFEST]}});
+  assert.equal(t.launched, 0);
+  // Put right, the same files start, checked.
+  cache.map.set(BASE + 'runtime.mjs', new TextEncoder().encode(FILES['runtime.mjs']));
+  const started = await frame.commands(t.env).start();
+  assert.deepEqual([started.status.state, started.checked.modules], ['hosted', frame.START_MODULES.length]);
+});
+
 test('a save can hold core alone, then add an add-on set', async () => {
   const files = {...FILES, 'c-dev/0.bin': 'core block', 'c-dev/1.bin': 'gdb block', 'c-dev/2.bin': 'other block'};
   const sets = {core: {title: 'Core'}, gdb: {title: 'GDB and Python 3.11', files: ['c-dev/1.bin']},

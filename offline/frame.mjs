@@ -344,6 +344,12 @@ export function commands(env) {
   }
   // The plain-words report for a failure, once the worker's message about a
   // missing file has had a moment (env.settle) to arrive.
+  // This version's manifest from the network, or null.
+  async function liveManifest() {
+    const read = await env.fetcher(new URL(MANIFEST, base).href, {cache: 'no-store', headers: {[SAVE_HEADER]: '1'}})
+      .catch(() => null);
+    return read?.ok ? readManifest(await read.arrayBuffer(), version) : null;
+  }
   async function explain(error) {
     await env.settle?.();
     const {manifest} = await state().catch(() => ({}));
@@ -368,12 +374,7 @@ export function commands(env) {
     // versions of runtimes on this site with what each holds.
     async usage() {
       const {saved, kept, manifest: own, cache, chosen: asked} = await state();
-      let manifest = own;
-      if (!manifest) {
-        const read = await env.fetcher(new URL(MANIFEST, base).href, {cache: 'no-store', headers: {[SAVE_HEADER]: '1'}})
-          .catch(() => null);
-        if (read?.ok) manifest = readManifest(await read.arrayBuffer(), version);
-      }
+      const manifest = own ?? await liveManifest();
       const total = manifest ? totals(manifest) : null;
       const sets = manifest ? await setsHeld(base, manifest, cache) : null;
       const others = [];
@@ -439,15 +440,20 @@ export function commands(env) {
     // Start the runtime in this frame. Files this version's cache holds,
     // kept or saved, start only if the site, when it can be read, has not
     // withdrawn this version for a rights reason, and only if the start
-    // modules it holds match the manifest.
+    // modules it holds match the manifest. Any file in the cache counts,
+    // with or without a manifest beside it.
     async start() {
       if (running) return {version, restored: running.restored, already: true};
-      const {saved, kept, manifest, cache} = await state();
+      const {saved, kept, manifest: own, cache} = await state();
       let judged = null, checked = null;
-      if (manifest) {
+      if (cache && (await cache.keys()).length) {
         judged = judge((await readStatus(base, version, env.fetcher)).entry);
         if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
         const started = Date.now();
+        // A cache without its manifest is checked against the site's.
+        const manifest = own ?? await liveManifest();
+        if (!manifest) throw new Refused('damaged', 'The kept files of this version have no offline manifest, so ' +
+          'they cannot be checked. Connect to the internet, or remove them.', {damaged: [MANIFEST]});
         const bad = await damagedModules(base, manifest, cache);
         if (bad.length) throw new Refused('damaged',
           'The saved copy is damaged: ' + bad.join(', ') + '. Save again to repair it.', {damaged: bad});
