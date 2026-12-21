@@ -37,6 +37,22 @@ export const tinycc = Object.freeze({
   libraries: ' -lc /tmp/tiny/libtcc1.a ' + lib + '/crtn.o',
 });
 
+// Hide the LLVM linker plugin from binutils. ar, nm and ranlib load every
+// plugin in /usr/lib/bfd-plugins, and the LLVM one pulls in libLLVM, about
+// 36 MB of the disk that only the Clang add-on needs. A bind mount puts a
+// folder holding only GCC's LTO plugin over that folder, in this session's
+// memory. The disk does not change. The capture runs this before it saves
+// the snapshot, and launch() after a normal boot.
+export const HIDE_PLUGIN = 'set -e; d=/usr/lib/bfd-plugins; gcc=$(readlink -f $d/liblto_plugin.so); ' +
+  'test -f "$gcc"; mkdir -p /run/bfd-plugins; ln -sfn "$gcc" /run/bfd-plugins/liblto_plugin.so; ' +
+  'mount --bind /run/bfd-plugins $d; ls -A $d';
+
+export async function hidePlugin(guest) {
+  const r = await guest.run(HIDE_PLUGIN);
+  if (r.status || r.expired || r.out !== 'liblto_plugin.so\n')
+    throw Error('Linker plugin setup failed: ' + JSON.stringify(r).slice(0, 400));
+}
+
 // The sealed descriptor, or null when this folder has no snapshot.
 export function snapshot() {
   if (data.hosted === undefined) return null;
@@ -73,6 +89,7 @@ export async function restore(fail, signal) {
 
 // Restore when allowed and accepted, otherwise boot normally.
 // Resolves to {vm, guest, restored}. A normal boot has GCC but not TinyCC.
+// Both hide the LLVM linker plugin: the snapshot has it hidden already.
 export async function launch(signal, fail, {prepared = true} = {}) {
   if (prepared) {
     const ready = await restore(fail, signal);
@@ -83,6 +100,7 @@ export async function launch(signal, fail, {prepared = true} = {}) {
   const guest = connect(vm);
   try {
     await guest.ready;
+    await hidePlugin(guest);
   } catch (error) {
     await vm.destroy();
     throw error;

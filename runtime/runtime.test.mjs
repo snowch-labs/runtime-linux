@@ -29,7 +29,11 @@ const STUBS = {
     import {calls} from './loader.mjs';
     export function connect(vm) {
       calls.push(['connect']);
-      return {ready: vm.ready ?? Promise.resolve(), run: async () => ({status: 0, out: 'ready'})};
+      return {ready: vm.ready ?? Promise.resolve(), run: async (script) => {
+        if (!script.includes('bfd-plugins')) return {status: 0, out: 'ready'};
+        calls.push(['hidePlugin']);
+        return globalThis.pluginReply ?? {status: 0, out: 'liblto_plugin.so\\n'};
+      }};
     }`,
   'ping.mjs': `
     import {calls} from './loader.mjs';
@@ -59,7 +63,28 @@ test('without a snapshot the runtime boots normally and never asks for one', asy
   assert.equal(runtime.snapshot(), null);
   const started = await runtime.launch(new AbortController().signal, assert.fail);
   assert.equal(started.restored, false);
-  assert.deepEqual(loader.calls, [['bootProfile', 'c-dev', dir, ['signal']], ['connect']]);
+  assert.deepEqual(loader.calls, [['bootProfile', 'c-dev', dir, ['signal']], ['connect'], ['hidePlugin']]);
+});
+
+test('a normal boot hides the LLVM linker plugin, or stops', async t => {
+  const {loader, runtime} = await fixture(t);
+  assert.match(runtime.HIDE_PLUGIN, /mount --bind \/run\/bfd-plugins \$d; ls -A \$d$/);
+  globalThis.pluginReply = {status: 1, out: '', err: 'mount: permission denied'};
+  t.after(() => { delete globalThis.pluginReply; });
+  await assert.rejects(runtime.launch(new AbortController().signal, assert.fail), /Linker plugin setup failed/);
+  assert.deepEqual(loader.calls.map(call => call[0]), ['bootProfile', 'connect', 'hidePlugin', 'destroy']);
+});
+
+test('a normal boot stops when the LLVM plugin is still listed', async t => {
+  const {loader, runtime} = await fixture(t);
+  // The script itself succeeded, but the folder still shows the LLVM plugin.
+  for (const out of ['LLVMgold-14.so\nliblto_plugin.so\n', 'liblto_plugin.so\nLLVMgold-14.so\n', '']) {
+    loader.calls.length = 0;
+    globalThis.pluginReply = {status: 0, out};
+    t.after(() => { delete globalThis.pluginReply; });
+    await assert.rejects(runtime.launch(new AbortController().signal, assert.fail), /Linker plugin setup failed/);
+    assert.deepEqual(loader.calls.map(call => call[0]), ['bootProfile', 'connect', 'hidePlugin', 'destroy']);
+  }
 });
 
 test('the sealed descriptor goes to the loader unchanged, and a refusal boots normally', async t => {

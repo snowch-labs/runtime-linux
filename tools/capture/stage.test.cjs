@@ -366,7 +366,7 @@ test('two captures are compared by layout', () => {
 
 // copies.txt lists every copy here and in runtime/. Everything else is our own.
 const OWN = {
-  runtime: ['runtime.mjs', 'runtime.test.mjs'],
+  runtime: ['runtime.mjs', 'runtime.test.mjs', 'loader.mjs', 'loader.test.mjs', 'guest.mjs'],
   'tools/capture': ['README.md', 'capture.cjs', 'capture.html', 'carry.cjs', 'capture.mjs', 'capture.test.mjs',
     'copies.txt', 'scan.cjs', 'scan.test.cjs', 'serve.cjs', 'stage.cjs', 'stage.test.cjs', 'verify.cjs'],
 };
@@ -393,6 +393,7 @@ test('copies.txt lists each copied file once, with a full commit', () => {
     assert.deepEqual(present.filter((name) => !own.includes(path.basename(name))).sort(),
       [...listed].filter((name) => path.dirname(name) === folder).sort(), folder);
   }
+  // Every served module is a listed copy or one of the ports.
   for (const name of stage.MODULES)
-    assert.ok(name === 'runtime.mjs' || listed.has('runtime/' + name), name + ' is a listed copy');
+    assert.ok(OWN.runtime.includes(name) || listed.has('runtime/' + name), name + ' is a listed copy or a port');
 });

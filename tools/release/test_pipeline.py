@@ -133,11 +133,13 @@ class Plan(Temp):
         self.assertEqual(self.run_plan(Api(compare_files=['README.md', 'tools/release/make.py', 'AGENTS.md',
                                                           'release/manifest.json', 'release/notes/x.md'])), 'build')
 
-    # digest.source.objects of the reviewed capture, run 50736230891 (tools/release/README.md).
+    # digest.source.objects of the v0.2.0-rc.2 capture: the capture files of the commit whose run on
+    # main makes it. Its review is still to come; the release pull request names that run. (v0.2.0-rc.1
+    # was run 50736230891, tools/release/README.md.)
     # A change under a capture path fails here: it needs a new capture and review, then new values.
-    REVIEWED = {'runtime': 'cf6796b2bb59de303a2a149e6f64e2803b954a74',
-                'tools/base': 'e15bc105ce4fbc5af3d9c2b60518c22c1fd194de',
-                'tools/capture': '0839b739c0625dfc0ba7f5fd52f396f3b7029eae',
+    REVIEWED = {'runtime': 'bd7cc396e9102a4ccd2e6242fd1251d289c10bd9',
+                'tools/base': 'a3d4f5ea81dddd42b61454826976d8c9aa5d395f',
+                'tools/capture': '994873aac4bee329ac8113a95cb497ce209e0db4',
                 'tools/supplement': 'e7d683d43378bb741725aa5d59c7959e0c55282f',
                 'release/site.json': '34df25ab6b134f9e5856b2e6ca76973c4326a344',
                 '.github/workflows/capture.yml': '98c0d611267796d060e3bb500002ab7406a733cc'}

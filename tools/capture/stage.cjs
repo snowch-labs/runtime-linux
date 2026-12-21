@@ -28,8 +28,8 @@ const ROOT = path.resolve(__dirname, '../..');
 const PROFILES = '8518756772e01c48e669c0fa56d15e987de8b570ea97b3bbb46a56993429a34d';
 const NUMBER = '(?:0|[1-9][0-9]*)';
 const VERSION = new RegExp(`^v${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-rc\\.${NUMBER})?$`);
-// Served beside the base files. Each is a copy listed in tools/capture/copies.txt,
-// except runtime.mjs, which is a port.
+// Served beside the base files. session.mjs and ping.mjs are copies listed in
+// tools/capture/copies.txt. runtime.mjs, loader.mjs and guest.mjs are ports.
 const MODULES = ['loader.mjs', 'runtime.mjs', 'session.mjs', 'ping.mjs', 'guest.mjs'];
 // The two modules a page imports start with the directions.
 const DIRECTED = new Set(['loader.mjs', 'runtime.mjs']);

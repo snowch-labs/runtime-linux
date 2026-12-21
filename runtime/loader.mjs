@@ -1,14 +1,30 @@
 // SPDX-License-Identifier: MIT
 // RC.5 API v1 consumes the immutable RC.4 C machine format.
+//
+// Ported from shared's platform/experiments/rc5-profile/loader.mjs at
+// e1382c1aeb0f15947f680edb66516131026f79d4, under shared's MIT licence.
+// Changed from that file (v0.2.0-rc.2):
+// - tryPrepared() gives up after STALL_MS with no progress, or LIMIT_MS in
+//   all, instead of 15 seconds in all. create() takes a progress callback.
+// - An optional pack that cannot be fetched at all counts as absent.
 import * as profile from './profile-data.mjs';
 const {inventory, packs} = profile;
 export const profileVersion = 1;
 
 // Bound the decoded body, including responses without a trustworthy Content-Length.
-async function receive(url, size, signal, optional = false) {
-  const response = await fetch(url, {
-    signal, redirect:'manual', credentials:'same-origin', cache:'no-store',
-  });
+// progress, when given, is called with each chunk's length as it arrives.
+// An optional file that cannot be fetched at all, as when it was not saved
+// for offline use and the network is down, counts as absent.
+async function receive(url, size, signal, optional = false, progress) {
+  let response;
+  try {
+    response = await fetch(url, {
+      signal, redirect:'manual', credentials:'same-origin', cache:'no-store',
+    });
+  } catch (error) {
+    if (optional && !signal.aborted && error?.name === 'TypeError') return null;
+    throw error;
+  }
   if (response.redirected || response.status !== 200) {
     await response.body?.cancel().catch(() => {});
     if (optional && !response.redirected && [404,408,429,502,503,504].includes(response.status)) {
@@ -27,6 +43,7 @@ async function receive(url, size, signal, optional = false) {
       if (value.length > size - offset) throw Error('Oversized runtime response');
       bytes.set(value, offset);
       offset += value.length;
+      progress?.(value.length);
     }
   } finally {
     await reader.cancel().catch(() => {});
@@ -41,9 +58,10 @@ export function bootProfile(name, root, onError, options = {}) {
 }
 
 // Only the verified restore path can supply initial state.
-async function create(name, root, onError, {signal: owner, compilerEvents = false, initramfs}, prepared) {
+async function create(name, root, onError, {signal: owner, compilerEvents = false, initramfs, progress}, prepared) {
   if (!['c-dev'].includes(name) || typeof onError !== 'function') throw Error('Invalid boot request');
   if (typeof compilerEvents !== 'boolean') throw Error('Invalid compiler capability');
+  if (progress !== undefined && typeof progress !== 'function') throw Error('Invalid progress callback');
   if (initramfs) validateImage(initramfs);
   const directory = new URL(root, document.baseURI);
   if (!directory.pathname.endsWith('/') || directory.search || directory.hash ||
@@ -68,7 +86,7 @@ async function create(name, root, onError, {signal: owner, compilerEvents = fals
     try { stop(); } finally { onError(error); }
   }
   async function read(path, pin, size) {
-    const data = await receive(path, size, signal);
+    const data = await receive(path, size, signal, false, progress);
     await check(data, pin);
     signal.throwIfAborted();
     return data;
@@ -132,7 +150,7 @@ async function create(name, root, onError, {signal: owner, compilerEvents = fals
     }
     async function install(spec) {
       if (typeof DecompressionStream === 'undefined') return;
-      const body = await receive(new URL(spec.path, url), spec.bytes, signal, true);
+      const body = await receive(new URL(spec.path, url), spec.bytes, signal, true, progress);
       if (body === null) return; // Missing optional bundle uses verified demand reads.
       const blocks = await unpack(body, spec, manifest);
       signal.throwIfAborted();
@@ -267,6 +285,12 @@ export async function inflateState(body, raw) {
   return bytes.buffer;
 }
 
+// The restore gives up, and the caller boots normally, when no byte of a
+// runtime file has arrived and no restore step has finished for STALL_MS,
+// or when the whole restore takes longer than LIMIT_MS. So a slow but
+// steady network still restores, and a stalled one falls back.
+export const STALL_MS = 15000, LIMIT_MS = 600000;
+
 // Pins come from the trusted local capture, never from a fetched sidecar or URL.
 // The VM stays private until guest initialization acknowledges this launch.
 export async function tryPrepared(root, onError, owner, spec, initialize, image) {
@@ -275,7 +299,15 @@ export async function tryPrepared(root, onError, owner, spec, initialize, image)
   const cancel = () => attempt.abort();
   const {signal} = attempt;
   owner.addEventListener('abort',cancel,{once:true});
-  const timer = setTimeout(cancel,15000);
+  const limit = setTimeout(cancel,LIMIT_MS);
+  // Disk reads after the restore also report progress: they must not
+  // restart the deadline once the attempt has settled.
+  let stall, settled = false;
+  const progress = () => {
+    clearTimeout(stall);
+    if (!signal.aborted && !settled) stall = setTimeout(cancel,STALL_MS);
+  };
+  progress();
   let vm, admitted = false;
   const aborted = new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
   async function restore() {
@@ -294,18 +326,23 @@ export async function tryPrepared(root, onError, owner, spec, initialize, image)
     if (raw ? spec.bytes !== spec.raw : ![undefined,'gzip'].includes(spec.encoding))
       throw Error('Invalid snapshot format');
     const loadState = async () => {
-      const body = await receive(new URL(raw ? 'prepared.bin' : 'prepared.gz',directory),spec.bytes,signal);
+      const body = await receive(new URL(raw ? 'prepared.bin' : 'prepared.gz',directory),spec.bytes,signal,
+        false,progress);
       await check(body,spec.sha256);
       signal.throwIfAborted();
-      return raw ? body : inflateState(body,spec.raw);
+      const state = raw ? body : await inflateState(body,spec.raw);
+      progress();
+      return state;
     };
     // In parallel mode create starts the state read alongside its verified machine files.
     // Promise.all must complete before any emulator code runs.
     const state = spec.parallel === true ? null : await loadState();
     vm = await create('c-dev',root,error=>admitted ? onError(error) : cancel(),
-      {signal,compilerEvents:true},state ? () => state : loadState);
+      {signal,compilerEvents:true,progress},state ? () => state : loadState);
+    progress();
     await Promise.race([vm.loaded,aborted]);
     signal.throwIfAborted();
+    progress();
     await initialize(vm,signal);
     signal.throwIfAborted();
   }
@@ -323,6 +360,8 @@ export async function tryPrepared(root, onError, owner, spec, initialize, image)
     owner.throwIfAborted();
     return null;
   } finally {
-    clearTimeout(timer);
+    settled = true;
+    clearTimeout(limit);
+    clearTimeout(stall);
   }
 }

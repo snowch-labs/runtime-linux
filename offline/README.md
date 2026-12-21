@@ -92,8 +92,14 @@ The save can be split into sets (contract save rules 10 to 12).
   from `/usr/lib/bfd-plugins`, which pulls in libLLVM from the Clang
   add-on. Core does not hold it. With core alone they work offline only on
   a runtime that hides the plugin in every session. v0.2.0-rc.1 does not;
-  that runtime change must ship in the same version as the sets.
+  from v0.2.0-rc.2 the runtime hides it (`hidePlugin` in
+  `runtime/runtime.mjs`), after a restore and after a normal boot.
   `check.cjs` stage 5 runs them, so it fails without that change.
+  The disk has no `llvm-ar`. With the plugin hidden, plain `ar` on objects
+  from `clang -flto` makes an archive with no symbol index, and the LTO link
+  then fails with "archive has no index". Name the plugin to make such an
+  archive: `ar --plugin /usr/lib/llvm-14/lib/LLVMgold.so rcs`. `gcc -flto`
+  with `gcc-ar`, and `clang` without `-flto`, are not affected.
 
 `tools/release/sets_from_disk.py` makes `sets.json` from a released
 version folder, by hand. It needs `unsquashfs`, `readelf` and the Python

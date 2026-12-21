@@ -36,6 +36,10 @@ for one core.
    `tools/supplement/outputs.sha256`. It compiles a test program once
    without running it and checks the compiler trace: glibc's `stdio.h`,
    TinyCC's `stdbool.h`, `libtcc1.a`, the guest's startup files and libc.
+   It hides the LLVM linker plugin from binutils (`hidePlugin` in
+   `runtime/runtime.mjs`): a bind mount puts a folder holding only GCC's
+   LTO plugin over `/usr/lib/bfd-plugins`, in the guest's memory. With the
+   `warm-gcc` method it then builds the throwaway program.
    It stages the session helper in `/tmp/session`. It writes a marker
    file with a new random value to the 9p host folder (`/mnt/host`); the
    guest never opens it. It removes every file it put there, checks that
@@ -56,7 +60,12 @@ for one core.
      their pins; the host folder is empty; TinyCC builds and runs a hello
      program and a program that needs `libtcc1.a` (a variadic function,
      unsigned long long to and from double, `alloca`); GCC builds and runs
-     a program;
+     a program; `ar`, `ranlib` and `nm` make and list a static library;
+     Python runs twice; GDB runs Python;
+   - loopback, hosted path, with Chrome's network throttle at 10 Mbit/s
+     and 40 ms: still restores. The loader gives up a restore only after
+     15 seconds with no progress, or after 10 minutes in all, so a slow
+     but steady download is not cut off;
    - simulated Pages, hosted path: the same, with the page at
      `https://snowch-labs.github.io/`;
    - simulated Pages, another path: the loader refuses the snapshot
@@ -65,6 +74,9 @@ for one core.
      runtime boots normally;
    - loopback, another path: restores. The loader does not bind loopback
      folders, so a local or offline copy can restore anywhere.
+
+   In every case the LLVM linker plugin is hidden: by the snapshot after a
+   restore, and by `runtime.mjs` after a normal boot.
 
 For the simulated Pages cases, Chrome resolves `snowch-labs.github.io` to
 a local HTTPS server with a throwaway certificate. That server answers
@@ -269,10 +281,10 @@ and path. Preflight compares each copy with its source.
 
 | File | Kind | Source |
 | --- | --- | --- |
-| `runtime/loader.mjs` and `loader.test.mjs` | copy | shared `platform/experiments/rc5-profile/` |
+| `runtime/loader.mjs` and `loader.test.mjs` | port (a copy up to v0.2.0-rc.1) | shared `platform/experiments/rc5-profile/` |
 | `runtime/session.mjs` and `session.test.mjs` | copy | the same folder |
 | `runtime/ping.mjs` and `ping.test.mjs` | copy | shared `platform/experiments/rc6/` |
-| `runtime/guest.mjs` | copy | shared `templates/browser-linux/site/guest.mjs` |
+| `runtime/guest.mjs` | port (a copy up to v0.2.0-rc.1) | shared `templates/browser-linux/site/guest.mjs` |
 | `runtime/runtime.mjs` | port | shared `platform/experiments/rc6/runtime.mjs` |
 | `tools/capture/capture.mjs` | port | shared `rc6/runtime.mjs` capture, C Foundry `experiments/rc6/bench.cjs` prepare and `install.mjs` |
 | `tools/capture/stage.cjs` | port | shared `rc6/fixture.cjs` and `static.cjs`, C Foundry `experiments/rc6/compiler.cjs` |

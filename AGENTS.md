@@ -95,6 +95,13 @@ the files listed in `tools/supplement/copies.txt` and
 `tools/capture/copies.txt`, which CI compares with their sources at the
 commits listed there.
 
+`runtime/loader.mjs`, `loader.test.mjs`, `guest.mjs` and `runtime.mjs`
+are ports, not copies. This repository owns them and changes them here.
+Their first lines name the shared file, commit and licence they came from,
+and what changed. `tools/capture/stage.test.cjs` lists them. A change to
+them is a capture-path change like any other: it needs a new capture and
+review.
+
 ## Base assembly
 
 `tools/base/assemble.py` builds the runtime's base tree and base source
@@ -120,7 +127,12 @@ any other GCC code is linked in. Do not change that check to pass.
 
 `runtime/` holds the modules served beside the base files: the loader,
 its session, ping and guest modules, and `runtime.mjs`,
-which restores the snapshot or boots normally. `tools/capture/` adds them
+which restores the snapshot or boots normally. A restore gives up, and
+the runtime boots normally, after 15 seconds with no progress or 10
+minutes in all. Every guest script runs with `ulimit -f 96` and
+`PYTHONDONTWRITEBYTECODE=1`. The LLVM linker plugin is hidden from
+binutils in every session, so `ar`, `nm` and `ranlib` need no Clang
+blocks. `tools/capture/` adds them
 to the base tree, captures the snapshot in headless Chrome on 127.0.0.1,
 binds it to `https://snowch-labs.github.io/runtime-linux/<version>/` and
 checks it. See its [README](tools/capture/README.md). The

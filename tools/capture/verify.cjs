@@ -5,6 +5,7 @@
 // Usage: node verify.cjs OUTPUT
 //   OUTPUT  the folder capture.cjs wrote, with runtime-linux/<version>/
 // Set CHROMIUM to the browser to use. Prints one JSON line per case.
+// One case throttles the page's network to 10 Mbit/s with 40 ms latency.
 //
 // The hosted cases load the tree from https://snowch-labs.github.io/, but
 // Chrome resolves that name to a local HTTPS server with a throwaway
@@ -49,8 +50,10 @@ function certificate() {
 }
 
 // Runs in the page. Start the runtime, then compile and run C with TinyCC
-// (only a restored guest has it) and with GCC.
-async function exercise({folder, helped}) {
+// (only a restored guest has it) and with GCC. Every case checks that the
+// LLVM linker plugin is hidden. more: also make a static library with ar,
+// ranlib and nm, run Python twice and run GDB's Python.
+async function exercise({folder, helped, more}) {
   const runtime = await import(folder + 'runtime.mjs');
   const owner = new AbortController();
   let failure = null;
@@ -60,6 +63,7 @@ async function exercise({folder, helped}) {
     isolated: crossOriginIsolated, secure: isSecureContext};
   try {
     result.nproc = (await guest.run('nproc')).out.trim();
+    result.plugins = (await guest.run('ls -A /usr/lib/bfd-plugins')).out;
     if (restored) {
       // What the snapshot carries beyond the base guest, where it is used.
       const carried = await guest.run('cd / && sha256sum tmp/session tmp/tiny/tcc tmp/tiny/libtcc1.a ' +
@@ -80,6 +84,18 @@ async function exercise({folder, helped}) {
     const gcc = await guest.run('gcc -std=c17 -Wall -Wextra -x c -o /tmp/gcc-hello - && /tmp/gcc-hello',
       '#include <stdio.h>\nint main(void){int s=0;for(int i=1;i<=10;i++)s+=i;printf("GCC sum %d\\n",s);return 0;}\n');
     result.gcc = {status: gcc.status, out: gcc.out, err: gcc.err.slice(0, 400)};
+    if (more) {
+      const one = async (script, input) => {
+        const t = performance.now();
+        const r = await guest.run(script, input);
+        return {status: r.status, out: r.out, err: r.err.slice(0, 400), ms: Math.round(performance.now() - t)};
+      };
+      result.ar = await one('cd /tmp && gcc -c -x c -o add.o - && ar rcs libadd.a add.o && ranlib libadd.a && ' +
+        'nm libadd.a', 'int add(int a, int b) { return a + b; }\n');
+      const python = 'python3 -c "import enum, json, re; print(2 + 2)"';
+      result.python = [await one(python), await one(python)];
+      result.gdb_python = await one("gdb -q -batch -ex 'python print(2 + 2)'");
+    }
   } finally {
     await guest.close();
   }
@@ -87,7 +103,7 @@ async function exercise({folder, helped}) {
   return result;
 }
 
-async function check(browser, {name, origin, folder, server, expect}) {
+async function check(browser, {name, origin, folder, server, expect, throttle, more}) {
   const context = await browser.newContext({serviceWorkers: 'block', ignoreHTTPSErrors: origin.startsWith('https:')});
   const page = await context.newPage();
   page.setDefaultTimeout(300000);
@@ -97,7 +113,14 @@ async function check(browser, {name, origin, folder, server, expect}) {
   const from = server.log.length;
   try {
     await page.goto(origin + '/check/');
-    const result = await page.evaluate(exercise, {folder: origin + folder, helped: HELPED});
+    if (throttle) {
+      // Chrome's own network throttle, for this page's requests.
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Network.enable');
+      await cdp.send('Network.emulateNetworkConditions', {offline: false, latency: 40,
+        downloadThroughput: throttle * 1e6 / 8, uploadThroughput: throttle * 1e6 / 8});
+    }
+    const result = await page.evaluate(exercise, {folder: origin + folder, helped: HELPED, more: Boolean(more)});
     const served = server.log.slice(from).map((row) => row.path);
     const report = {case: name, origin, folder, ...result,
       state_requested: served.includes(folder + stage.STATE)};
@@ -109,6 +132,12 @@ async function check(browser, {name, origin, folder, server, expect}) {
     assert.equal(result.isolated, false);
     assert.equal(result.nproc, '1');
     assert.equal(result.restored, expect.restored, name + ': restored');
+    assert.equal(result.plugins, 'liblto_plugin.so\n', name + ': the LLVM linker plugin is not hidden');
+    if (more) {
+      assert.deepEqual([result.ar.status, /^0+ T add$/m.test(result.ar.out)], [0, true], 'ar, ranlib and nm');
+      for (const run of result.python) assert.deepEqual([run.status, run.out], [0, '4\n'], 'Python');
+      assert.deepEqual([result.gdb_python.status, result.gdb_python.out], [0, '4\n'], "GDB's Python");
+    }
     assert.equal(report.state_requested, expect.stateRequested, name + ': snapshot requested');
     if (expect.restored) {
       assert.deepEqual([result.tinycc.status, result.tinycc.out], [0, 'hello from TinyCC\n']);
@@ -149,7 +178,11 @@ async function main([output]) {
     const loopback = 'http://127.0.0.1:' + local.port;
     const https = 'https://' + HOST;
     const cases = [
-      {name: 'loopback, hosted path', origin: loopback, folder: canonical, server: local,
+      {name: 'loopback, hosted path', origin: loopback, folder: canonical, server: local, more: true,
+        expect: {restored: true, stateRequested: true}},
+      // A slow but steady network still restores: the restore deadline
+      // counts time without progress, not the whole download.
+      {name: 'loopback, hosted path, 10 Mbit/s', origin: loopback, folder: canonical, server: local, throttle: 10,
         expect: {restored: true, stateRequested: true}},
       {name: 'simulated Pages, hosted path', origin: https, folder: canonical, server: hosted,
         expect: {restored: true, stateRequested: true}},
