@@ -38,11 +38,17 @@ every notice and licence row among them (rule 8).
   answer is a same-origin answer with no redirect and no query, and its
   decoded bytes have the size and SHA-256 the manifest lists. The page
   gets the network answer either way.
-- Before it keeps any other file of the version, it keeps the manifest
-  and every `notice` and `licence` row, each checked the same way (save
-  rule 9): 256 files, about 6.7 MB, in v0.2.0-rc.1. If one cannot be
-  kept, it keeps nothing more of the version, and tries again at the next
-  file. So no kept binary is in the browser without its notices.
+- Before it keeps any other file of the version, it keeps every `notice`
+  and `licence` row, each checked the same way (save rule 9): 256 files,
+  about 6.7 MB, in v0.2.0-rc.2. Then it keeps the manifest. If one cannot
+  be kept, it keeps nothing more of the version, and tries again at the
+  next file. So no kept binary is in the browser without its notices.
+- The manifest goes into the cache last, after every notice and licence
+  file, here and in a save. So a cache that holds the manifest holds them
+  all. Before it keeps each file, the worker checks that the cache it puts
+  the file in holds the manifest. If not, as when the cache was removed
+  while the worker lived (Remove while Linux runs, or another page), it
+  keeps the notices and the manifest again first.
 - `frame.html` and `frame.mjs` load before the worker controls the frame.
   It keeps them from the browser's HTTP cache only
   (`cache: 'only-if-cached'`), never from the network.

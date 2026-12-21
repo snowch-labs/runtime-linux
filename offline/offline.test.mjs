@@ -349,7 +349,7 @@ test('the worker keeps nothing that differs, and nothing when keeping is off', a
   const changed = worker({net: async (url) => url.endsWith(frame.MANIFEST)
     ? basic(bytes(manifestOf(FILES))) : basic('changed')});
   assert.equal(await changed.request(BASE + 'runtime.mjs'), 'changed', 'the page still gets the network answer');
-  assert.deepEqual([...changed.cache().map.keys()], [BASE + frame.MANIFEST]);
+  assert.deepEqual([...changed.cache().map.keys()], [], 'the manifest goes in only after every notice');
   const moved = worker({net: async (url) => {
     if (url.endsWith(frame.MANIFEST)) return basic(bytes(manifestOf(FILES)));
     const r = basic(FILES['runtime.mjs']);
@@ -383,7 +383,52 @@ test('a full device drops the copy, never the answer', async () => {
   caches.all.set(frame.cacheName(BASE), new FakeCache(1));
   const w = worker({caches});
   assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
-  assert.deepEqual([...w.cache().map.keys()], [BASE + frame.MANIFEST]);
+  assert.deepEqual([...w.cache().map.keys()], [BASE + 'index.html'], 'one notice fitted; nothing else was kept');
+});
+
+test('a cache removed while the worker lives gets its notices again before any other file', async () => {
+  const w = worker();
+  await w.request(BASE + 'runtime.mjs');
+  assert.ok(w.cache().map.has(BASE + 'licences/MIT'));
+  // Remove while Linux runs, or another page deletes the cache: the same
+  // worker then sees the next file the guest reads.
+  await w.caches.delete(frame.cacheName(BASE));
+  await w.request(BASE + 'loader.mjs');
+  const after = [...w.cache().map.keys()].map((u) => u.slice(BASE.length)).sort();
+  assert.ok(after.includes('loader.mjs'), 'keeping goes on');
+  for (const name of [...NOTICES, frame.MANIFEST]) assert.ok(after.includes(name), name + ' is kept again first');
+  // The notices are kept once, not once for each file that arrives together.
+  await w.caches.delete(frame.cacheName(BASE));
+  const before = w.toNetwork.length;
+  await Promise.all(['prepared.gz', 'session.mjs', 'guest.mjs'].map((n) => w.request(BASE + n)));
+  assert.equal(w.toNetwork.length - before, 3 + NOTICES.length, 'three files and the notices, once');
+  assert.ok(['prepared.gz', 'session.mjs', 'guest.mjs', ...NOTICES, frame.MANIFEST]
+    .every((n) => w.cache().map.has(BASE + n)));
+  // A cache that lost only its manifest is treated the same way.
+  w.cache().map.delete(BASE + frame.MANIFEST);
+  w.cache().map.delete(BASE + 'licences/MIT');
+  await w.request(BASE + 'ping.mjs');
+  assert.ok(['ping.mjs', 'licences/MIT', frame.MANIFEST].every((n) => w.cache().map.has(BASE + n)));
+});
+
+test('a file is never kept without its notices, even when the cache goes while the notices are kept', async () => {
+  // The cache is removed while the notices are being fetched: the file that
+  // waited for them goes into the new cache only once it holds them too.
+  const caches = new FakeCaches();
+  let removeOnce = true;
+  const manifest = bytes(manifestOf(FILES));
+  const w = worker({caches, net: async (url) => {
+    const path = url.slice(BASE.length);
+    if (path === 'licences/MIT' && removeOnce) { removeOnce = false; await caches.delete(frame.cacheName(BASE)); }
+    return path === frame.MANIFEST ? basic(manifest) : basic(FILES[path]);
+  }});
+  await w.request(BASE + 'runtime.mjs');
+  await w.request(BASE + 'loader.mjs');
+  const held = new Set([...w.cache().map.keys()].map((u) => u.slice(BASE.length)));
+  for (const name of ['runtime.mjs', 'loader.mjs']) {
+    if (held.has(name)) assert.ok([...NOTICES, frame.MANIFEST].every((n) => held.has(n)), name + ' without notices');
+  }
+  assert.ok(held.has('loader.mjs'), 'keeping goes on');
 });
 
 test('the worker keeps nothing more until every notice is kept, and says which file it could not get', async () => {
