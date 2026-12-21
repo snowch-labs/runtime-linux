@@ -471,6 +471,11 @@ test('keep turns keeping off for every version, and removing files keeps the set
   assert.equal((await commands.hello()).keep, false);
   await commands.keep({on: true});
   assert.equal((await commands.hello()).keep, true);
+  // Only the learner changes the setting, as with remove.
+  const unasked = frame.commands({...t.env, activated: () => false});
+  await assert.rejects(unasked.keep({on: false}), {code: 'needs-user-action'});
+  await assert.rejects(unasked.keep({on: true}), {code: 'needs-user-action'});
+  assert.equal((await commands.hello()).keep, true);
 });
 
 test('remove takes another version only on the learner\'s request', async () => {

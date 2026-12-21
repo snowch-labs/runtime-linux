@@ -50,7 +50,8 @@ every notice and licence row among them (rule 8).
   installs without fetching anything. The full save stays the learner's
   choice.
 - A quota error or a changed file drops that copy only.
-- The learner can turn keeping off (`keep({on: false})`). The mark is in
+- The learner can turn keeping off (`keep({on: false})`, called from a
+  click, like `remove`). The mark is in
   the cache `runtime settings`, one for every version of this runtime, so
   removing a version's files does not turn keeping back on. With keeping
   off, the worker makes no cache.
@@ -199,7 +200,7 @@ A waiting `run` ends with the same code and message.
 | `save` | counts of reused, fetched and replaced files, `complete`, errors, `code: 'quota'` when the device was full, `resumed`. Args: `{resume: true}` |
 | `verify` | every kept or saved file read back and checked |
 | `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. |
-| `keep` | `{on: true or false}`: keep as you go, for every version of this runtime |
+| `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
 | `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err` |
 | `stop` | stops the runtime |

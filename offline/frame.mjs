@@ -426,9 +426,12 @@ export function commands(env) {
       const target = v === undefined || v === version ? name : other(v).cache;
       return {removed: await env.caches.delete(target)};
     },
-    // Turn keeping as you go on or off for every version of this runtime.
+    // Turn keeping as you go on or off for every version of this runtime,
+    // on the learner's request: the setting is the learner's answer.
     async keep({on} = {}) {
       if (typeof on !== 'boolean') throw new Refused('bad-request', 'keep needs on: true or false.');
+      if (!env.activated()) throw new Refused('needs-user-action',
+        'Changing the keep setting needs the learner to ask for it: call keep from a click.');
       const cache = await env.caches.open(SETTINGS);
       await cache.put(keepKey(base), new Response(JSON.stringify({on}), {headers: {'content-type': 'application/json'}}));
       return {keep: on};
