@@ -40,14 +40,11 @@ class Versions(unittest.TestCase):
 
 
 class Repository(unittest.TestCase):
-    def test_committed_files_name_the_first_release(self):
-        # The pins of the capture that the licensing review passed
-        # (tools/release/README.md, "The reviewed capture").
+    def test_committed_files_are_idle_with_the_first_release_hosted(self):
+        # After a release the manifest goes back to null. Pages keeps serving
+        # what hosted.json lists, whatever the manifest says.
         m, serve, held = state.check()
-        self.assertEqual(m['version'], 'v0.2.0-rc.1')
-        self.assertEqual(m['expect']['snapshot'], {
-            'run': 50736230891, 'size': 25346888,
-            'sha256': 'cdb26e5cfd5dd493db1356cf677db20abff4ddc31ff0ce392a872db0f5eeada5'})
+        self.assertIsNone(m)
         self.assertEqual(serve, ['v0.2.0-rc.1'])
         self.assertEqual(held, [])
 
