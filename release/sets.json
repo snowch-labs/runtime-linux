@@ -8,7 +8,7 @@
  "blocks": 823,
  "sets": {
   "core": {
-   "title": "Linux with GCC, TinyCC, binutils, make and nano, and every notice and licence text",
+   "title": "Linux with GCC, TinyCC, make and nano, and every notice and licence text",
    "blocks": "0-1,20,33-37,40-42,44,49-50,55-56,110-114,116,122-275,282-283,386-387,553-557,560-561,566,611-612,617-618,705-710,716-726,749-750,821-822"
   },
   "gdb": {

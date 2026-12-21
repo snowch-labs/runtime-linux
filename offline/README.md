@@ -88,8 +88,11 @@ The save can be split into sets (contract save rules 10 to 12).
   (`detail.set`). So a course does not offer such a command offline until
   the set is saved (save rule 12).
 - The binutils tools `ar`, `nm` and `ranlib` load the LLVM linker plugin
-  from `/usr/lib/bfd-plugins` unless the runtime hides it. Core does not
-  hold it. The runtime change that hides it is in the same version.
+  from `/usr/lib/bfd-plugins`, which pulls in libLLVM from the Clang
+  add-on. Core does not hold it. With core alone they work offline only on
+  a runtime that hides the plugin in every session. v0.2.0-rc.1 does not;
+  that runtime change must ship in the same version as the sets.
+  `check.cjs` stage 5 runs them, so it fails without that change.
 
 `tools/release/sets_from_disk.py` makes `sets.json` from a released
 version folder, by hand. It needs `unsquashfs`, `readelf` and the Python
@@ -97,8 +100,10 @@ packages PySquashfsImage 0.9.0 and lz4. The release build fails if the
 disk differs from the one `sets.json` was made from, if a block is in no
 set, if an add-on repeats a core block, or if a pack holds a c-dev block
 outside core. The packs are in `other`, but a normal boot without them
-reads the same blocks one by one. With the loader change in the same
-version, a learner who saved only core can then still boot offline.
+reads the same blocks one by one. Offline, the worker answers a pack it
+does not hold with a 504, which the loader does without, and does not
+report it missing. So a learner who saved only core can still boot
+offline when the fast restore fails.
 
 ## The save
 

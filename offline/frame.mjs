@@ -338,12 +338,17 @@ export function commands(env) {
     running = null;
     owner.abort();
     guest.close().catch(() => {});
+    const report = await explain(error);
+    reject(new Refused(report.code, report.error, report.detail));
+    env.emit?.({event: 'crash', ...report});
+  }
+  // The plain-words report for a failure, once the worker's message about a
+  // missing file has had a moment (env.settle) to arrive.
+  async function explain(error) {
     await env.settle?.();
     const {manifest} = await state().catch(() => ({}));
     const where = (path) => manifest ? setOf(manifest, path) : null;
-    const report = crashed(error, env.missing?.() ?? [], env.online?.() ?? true, where);
-    reject(new Refused(report.code, report.error, report.detail));
-    env.emit?.({event: 'crash', ...report});
+    return crashed(error, env.missing?.() ?? [], env.online?.() ?? true, where);
   }
   return {
     async hello() {
@@ -449,7 +454,19 @@ export function commands(env) {
       const owner = new AbortController();
       let failure = null, admitted = false;
       const fail = (e) => admitted ? void crash(e) : void (failure = String(e?.message || e));
-      const {vm, guest, restored} = await runtime.launch(owner.signal, fail);
+      let launched;
+      try {
+        launched = await runtime.launch(owner.signal, fail);
+      } catch (error) {
+        // A file missing while Linux starts, as offline when a normal boot
+        // needs a file that was not kept or saved: the same plain words and
+        // event as a crash after the start.
+        const report = await explain(error);
+        if (report.code !== 'offline-missing') throw error;
+        env.emit?.({event: 'crash', ...report});
+        throw new Refused(report.code, report.error, report.detail);
+      }
+      const {vm, guest, restored} = launched;
       let reject;
       const ended = new Promise((_, no) => { reject = no; });
       ended.catch(() => {});

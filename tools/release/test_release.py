@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -535,6 +536,12 @@ class Release(Temp):
                 m['files'][0]['size'] += 1
             path.write_text(json.dumps(m))
             with self.assertRaisesRegex(ValueError, 'differs from the inventory'):
+                offline_files.check(folder, data, fx.SITE, fx.SETS)
+        # A notice or licence file in an add-on. sets() cannot give one today, so a stand-in does.
+        moved = {**good['sets'], 'gdb': {'title': 'GDB', 'files': ['c-dev/1.bin', 'licences/common-licenses/GPL-2']}}
+        with mock.patch.object(offline_files, 'sets', return_value=moved):
+            path.write_text(json.dumps({**good, 'sets': moved}))
+            with self.assertRaisesRegex(ValueError, 'outside core: licences/common-licenses/GPL-2'):
                 offline_files.check(folder, data, fx.SITE, fx.SETS)
         path.write_text(json.dumps(good))
         offline_files.check(folder, data, fx.SITE, fx.SETS)

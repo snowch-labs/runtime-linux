@@ -12,9 +12,11 @@
 // 4. the full save through the frame's button, a resume, and a start and a
 //    GCC build from the saved copy with every request refused;
 // 5. in a new browser profile, a save of the core set alone: offline it
-//    builds with GCC and TinyCC, and gdb stops Linux with a message that
-//    names its set; after a save of that set, gdb and its Python work
-//    offline.
+//    builds with GCC and TinyCC, runs make, makes a static library with
+//    ar, ranlib and nm, and gdb stops Linux with a message that names its
+//    set; with the snapshot taken out of the saved copy, a normal boot
+//    offline does the same without the packs; after a save of that set,
+//    gdb and its Python work offline.
 //
 // Usage: node offline/check.cjs SITE VERSION
 //   SITE     the site/ folder make.py wrote, holding runtime-linux/<version>/
@@ -118,6 +120,19 @@ async function settled(page) {
 }
 
 const ok = (reply) => assert.equal(reply.ok, true, JSON.stringify(reply));
+// A command that ran in the guest, exited 0 and printed what was expected.
+function ran(reply, out) {
+  ok(reply);
+  assert.equal(reply.result.status, 0, JSON.stringify(reply));
+  if (typeof out === 'string') assert.equal(reply.result.out, out, JSON.stringify(reply));
+  else if (out) assert.match(reply.result.out, out, JSON.stringify(reply));
+}
+const make = ['run', {script: 'mkdir -p /tmp/mk && cd /tmp/mk && printf \'all:\\n\\t@echo made\\n\' > Makefile && make'},
+  'make'];
+// A static library: ar and ranlib, then nm lists it. Without the runtime's
+// plugin setting these load libLLVM, which is in the Clang add-on.
+const ar = ['run', {script: 'cd /tmp && gcc -c -x c -o add.o - && ar rcs libadd.a add.o && ranlib libadd.a && ' +
+  'nm libadd.a', input: 'int add(int a, int b) { return a + b; }\n'}, 'ar'];
 
 async function main([site, version]) {
   assert.ok(site && version, 'Usage: check.cjs SITE VERSION');
@@ -244,16 +259,37 @@ async function main([site, version]) {
         .map(([name, set]) => [name, {files: set.files, bytes: set.bytes}]))};
       state.online = false;
       await fresh.reload();
-      const off = await fresh.evaluate(talk, [['start', {}], gcc, tinycc(hello.tinycc),
-        ['run', {script: 'make --version | head -1'}, 'make'], ['run', {script: 'gdb --version'}, 'gdb']]);
+      const off = await fresh.evaluate(talk, [['start', {}], gcc, tinycc(hello.tinycc), make, ar,
+        ['run', {script: 'gdb --version'}, 'gdb']]);
       ok(off.start);
-      ok(off.gcc);
-      ok(off.tinycc);
-      ok(off.make);
+      assert.equal(off.start.result.restored, true);
+      ran(off.gcc, 'sum 55\n');
+      ran(off.tinycc, 'sum 55\n');
+      ran(off.make, 'made\n');
+      ran(off.ar, /^0+ T add$/m);
       assert.equal(off.gdb.code, 'offline-missing', JSON.stringify(off.gdb));
       assert.equal(off.gdb.detail.set, 'gdb');
       assert.equal(off.events[0]?.detail?.set, 'gdb');
       report.core.gdb = off.gdb.error;
+      // A normal boot with core alone, as when the fast restore fails: the
+      // snapshot is taken out of the saved copy. The packs are not saved, so
+      // the worker answers them with a 504 and the loader reads core blocks.
+      const removed = await fresh.evaluate(async (folder) => {
+        for (const name of await caches.keys())
+          if (name.endsWith(folder)) return (await caches.open(name)).delete(folder + 'prepared.gz');
+        return false;
+      }, base);
+      assert.equal(removed, true);
+      await fresh.reload();
+      started = Date.now();
+      const normal = await fresh.evaluate(talk, [['start', {}], gcc, ar, make]);
+      ok(normal.start);
+      assert.equal(normal.start.result.restored, false);
+      ran(normal.gcc, 'sum 55\n');
+      ran(normal.ar, /^0+ T add$/m);
+      ran(normal.make, 'made\n');
+      assert.deepEqual(normal.events, []);
+      report.core.normal = {ms: Date.now() - started, fallback: normal.start.result.fallback};
       state.online = true;
       await fresh.reload();
       const add = await fresh.evaluate(talk, [['save', {sets: ['gdb']}]]);
@@ -264,8 +300,7 @@ async function main([site, version]) {
       const debug = await fresh.evaluate(talk, [['hello', {}], ['start', {}],
         ['run', {script: "gdb -batch -ex 'python print(2+2)'"}, 'gdb']]);
       ok(debug.start);
-      ok(debug.gdb);
-      assert.equal(debug.gdb.result.out.trim(), '4');
+      ran(debug.gdb, /^4$/m);
       assert.equal(debug.hello.result.sets.gdb, true);
       report.core.added = {fetched: add.save.result.fetched, gdb: debug.gdb.result.out.trim()};
     }

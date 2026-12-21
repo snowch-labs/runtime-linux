@@ -86,6 +86,10 @@ function env(over = {}) {
       launched++;
       fail = onFail;
       if (over.fallback) onFail(Error('restore failed'));
+      if (over.launchError) {
+        missing.push(...(over.launchMissing ?? []));
+        throw over.launchError;
+      }
       return {vm, guest, restored: !over.fallback};
     }}),
   };
@@ -354,6 +358,13 @@ test('the worker keeps nothing that differs, and nothing when keeping is off', a
   }});
   await moved.request(BASE + 'runtime.mjs');
   assert.equal(moved.cache().map.has(BASE + 'runtime.mjs'), false, 'a redirected answer is not kept');
+  // The same size, other bytes: only the SHA-256 check tells them apart.
+  const same = 'X'.repeat(Buffer.byteLength(FILES['runtime.mjs']));
+  const swapped = worker({net: async (url) => url.endsWith(frame.MANIFEST)
+    ? basic(bytes(manifestOf(FILES))) : basic(url.endsWith('runtime.mjs') ? same : FILES[url.slice(BASE.length)])});
+  assert.equal(await swapped.request(BASE + 'runtime.mjs'), same);
+  assert.equal(swapped.cache().map.has(BASE + 'runtime.mjs'), false, 'a same-size answer with other bytes is not kept');
+  assert.ok(swapped.cache().map.has(BASE + 'licences/MIT'), 'the notices were kept, so only the digest refused it');
   const opaque = worker({net: async (url) => url.endsWith(frame.MANIFEST)
     ? basic(bytes(manifestOf(FILES))) : new Response(FILES['runtime.mjs'])});
   await opaque.request(BASE + 'runtime.mjs');
@@ -397,6 +408,13 @@ test('the worker keeps nothing more until every notice is kept, and says which f
   assert.deepEqual(JSON.parse(JSON.stringify(offline.posted)),
     [{id: 'frame', m: {type: 'runtime-missing', path: 'c-dev/7.bin'}}]);
   assert.equal(await offline.request(BASE + 'index.html'), FILES['index.html'], 'the notices are there offline');
+  // A pack is optional: offline it is a 504 the loader does without, never a missing file.
+  const before = offline.posted.length;
+  let pack;
+  offline.listeners.fetch({request: new Request(BASE + 'packs/abc.gz'), clientId: 'frame',
+    respondWith: (p) => { pack = p; }, waitUntil: () => {}});
+  assert.equal((await pack).status, 504);
+  assert.equal(offline.posted.length, before);
 });
 
 test('usage reports what is kept, the totals and other versions', async () => {
@@ -493,6 +511,18 @@ test('a crash after the start stops Linux, ends the run and tells the course in 
   // Online, with nothing missing: a plain crash.
   assert.deepEqual(frame.crashed(Error('emulator error')).code, 'crash');
   assert.match(frame.crashed(Error('emulator error')).error, /^Linux stopped unexpectedly \(emulator error\)/);
+});
+
+test('a file missing while Linux starts gives the crash report in plain words', async () => {
+  const t = env({launchError: TypeError('Failed to fetch'), launchMissing: ['prepared.gz']});
+  t.online = false;
+  await assert.rejects(frame.commands(t.env).start(),
+    {code: 'offline-missing', message: /not on this device \(prepared.gz\)/});
+  assert.deepEqual(t.events.map((e) => [e.event, e.code, e.detail.missing]), [['crash', 'offline-missing', ['prepared.gz']]]);
+  // Any other start failure is passed on as it is, with no event.
+  const other = env({launchError: Error('Invalid boot request')});
+  await assert.rejects(frame.commands(other.env).start(), /^Error: Invalid boot request$/);
+  assert.deepEqual(other.events, []);
 });
 
 test('a failed restore before the start is a fallback, not a crash', async () => {

@@ -16,8 +16,11 @@ blocks its bytes are in, then sorts the blocks into sets:
 - core: the blocks of the files that GCC, binutils, make, nano and the C
   headers use, with the ELF libraries they load, block 0 (the superblock)
   and the blocks from the inode table to the end (squashfs metadata). Not
-  the LLVM linker plugin: the runtime hides it from binutils (see the
-  runtime's session start), so ar and nm never load libLLVM.
+  the LLVM linker plugin. ar, nm and ranlib load every plugin in
+  /usr/lib/bfd-plugins, and the LLVM one pulls in libLLVM, which is in the
+  clang set. So with core alone they work offline only on a runtime that
+  hides that plugin in every session. v0.2.0-rc.1 does not; the runtime
+  change that does must ship in the same version as these sets.
 - gdb: GDB and the Python 3.11 it starts, with their libraries and data.
 - clang: Clang and LLVM 14, with the LLVM linker plugin.
 - gcc-extras: the sanitizer, OpenMP and static C libraries, gold, gcov,
@@ -27,8 +30,10 @@ blocks its bytes are in, then sorts the blocks into sets:
 
 An add-on set lists every block it needs outside core, so blocks shared by
 two add-ons are in both. Its blocks never include core's. The browser check
-(offline/check.cjs) shows that core alone runs GCC, TinyCC and the tools
-above offline, and that GDB works once its set is saved.
+(offline/check.cjs, stage 5) checks that core alone builds with GCC and
+TinyCC, runs make, and makes a static library with ar, ranlib and nm
+offline, after a restore and after a normal boot, and that GDB works once
+its set is saved. It fails on a runtime that does not hide the plugin.
 """
 import hashlib
 import json
@@ -42,7 +47,7 @@ GCC = '/usr/lib/gcc/x86_64-linux-gnu/12'
 LIB = '/usr/lib/x86_64-linux-gnu'
 LIBDIRS = [LIB, '/lib/x86_64-linux-gnu', '/usr/lib', '/lib', '/usr/lib/llvm-14/lib']
 TITLES = {
-    'core': 'Linux with GCC, TinyCC, binutils, make and nano, and every notice and licence text',
+    'core': 'Linux with GCC, TinyCC, make and nano, and every notice and licence text',
     'gdb': 'GDB and Python 3.11',
     'clang': 'Clang and LLVM 14',
     'gcc-extras': 'GCC extras: sanitizers, OpenMP, static C library, gold, gcov, lto-dump and gprofng',
