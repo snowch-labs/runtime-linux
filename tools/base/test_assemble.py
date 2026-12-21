@@ -75,7 +75,7 @@ class Fixture(unittest.TestCase):
         patch = mock.patch.object(assemble, 'FILES', files)
         patch.start()
         self.addCleanup(patch.stop)
-        self.runtime = self.root/'out/site/v0.2.0-rc.1'
+        self.runtime = self.root/'out/site/v0.2.0-rc.2'
 
 
 class BaseTree(Fixture):
@@ -237,7 +237,7 @@ class Assemble(Fixture):
         report = assemble.assemble(out, self.cache, open_url=self.serve())
         self.assertEqual(sorted(p.name for p in self.cache.iterdir()), sorted([assemble.BUNDLE, assemble.PAIRED]))
         self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.iterdir()), ['release', 'site'])
-        self.assertTrue((out/'site/v0.2.0-rc.1/SHA256SUMS').is_file())
+        self.assertTrue((out/'site/v0.2.0-rc.2/SHA256SUMS').is_file())
         self.assertEqual(report['source']['name'], assemble.BASE_NAME)
         self.assertEqual(report['rc4'], assemble.rc4())
         with self.assertRaisesRegex(ValueError, 'Output exists'):

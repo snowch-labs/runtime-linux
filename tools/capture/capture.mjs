@@ -84,6 +84,10 @@ export async function capture(root, {tool, helper, helperPin, warmGcc = false, m
         !trace.includes('/usr/include/stdio.h') || !trace.includes('/tmp/tiny/include/stdbool.h') ||
         !trace.includes('/tmp/tiny/libtcc1.a') || !trace.includes('crtn.o'))
       throw Error('TinyCC check failed: ' + JSON.stringify(r));
+    // Hide the LLVM linker plugin (runtime.mjs), so the snapshot has it
+    // hidden. Before the GCC warm-up, so the warm-up links as a learner's
+    // build will.
+    await hidePlugin(guest);
     if (warmGcc) {
       const g = await guest.run('mkdir /tmp/warm && cd /tmp/warm && cat > main.c && ' +
         'gcc -std=c17 -Wall -Wextra main.c -o next && ./next && cd / && rm -rf /tmp/warm', WARM);

@@ -2,6 +2,11 @@
 const encoder = new TextEncoder();
 const decode = text => new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
 
+// Before every script: a 96-block file size limit, and no Python byte code
+// files. Python would write them to the in-memory upper layer, and the limit
+// cuts a large one short, so a later Python run fails to read it.
+export const PRELUDE = 'ulimit -f 96\nexport PYTHONDONTWRITEBYTECODE=1\n';
+
 export function connect(vm) {
   let sequence = 0, pending, line = '';
   vm.add_listener('serial1-output-byte', byte => {
@@ -29,7 +34,7 @@ export function connect(vm) {
     close() { pending?.cancel('Stopped'); return vm.destroy(); },
     async run(script, input = '') {
       const id = 'lesson' + ++sequence;
-      for (const [type, value] of [['S', 'ulimit -f 96\n' + script], ['I', input]]) {
+      for (const [type, value] of [['S', PRELUDE + script], ['I', input]]) {
         const data = btoa(String.fromCharCode(...encoder.encode(value)));
         for (let i = 0; i < data.length; i += 1024)
           await wait('A ' + id, type + ' ' + id + ' ' + data.slice(i, i + 1024));

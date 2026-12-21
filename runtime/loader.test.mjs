@@ -8,14 +8,14 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 
-async function fixture(t, bytes, all=false, assets={}) {
+async function fixture(t, bytes, all=false, assets={}, packs={boot:[],gcc:[]}) {
   const dir=await mkdtemp(join(tmpdir(),'rc5-profile-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   await copyFile(new URL('./loader.mjs',import.meta.url),join(dir,'loader.mjs'));
   const meta={bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
   await writeFile(join(dir,'profile-data.mjs'),
     'export const inventory='+JSON.stringify({'/c-dev.json':meta,'/loader.mjs':meta,...assets})+
-    ', packs={boot:[],gcc:[]};');
+    ', packs='+JSON.stringify(packs)+';');
   const api=await import(pathToFileURL(join(dir,'loader.mjs')));
   const {bootProfile,profileVersion}=api;
   assert.equal(profileVersion,1);
@@ -141,4 +141,94 @@ test('parallel restore cancels pending machine files when state integrity fails'
   assert.equal(admitted,false);
   assert.deepEqual([...reads.keys()],Object.keys(assets));
   for(const signal of reads.values())assert.ok(signal.aborted);
+});
+
+const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+async function restoring(t) {
+  const {machineKey,tryPrepared,STALL_MS}=await fixture(t,'{}',true);
+  globalThis.location=new URL('http://127.0.0.1:3011/');
+  document.baseURI=location.href;
+  t.after(()=>{delete globalThis.location;});
+  t.mock.timers.enable({apis:['setTimeout']});
+  return {machineKey,tryPrepared,STALL_MS};
+}
+
+test('a restore with no progress for the stall time gives up',async t=>{
+  const {machineKey,tryPrepared,STALL_MS}=await restoring(t);
+  let signal;
+  t.mock.method(globalThis,'fetch',async(_,options)=>{
+    signal=options.signal;
+    return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+  });
+  const spec={machine:machineKey(),sha256:'0'.repeat(64),bytes:2,raw:2,encoding:'raw'};
+  const pending=tryPrepared('./',assert.fail,new AbortController().signal,spec,assert.fail);
+  await flush();
+  t.mock.timers.tick(STALL_MS-1);
+  await flush();
+  assert.equal(signal.aborted,false);
+  t.mock.timers.tick(1);
+  assert.equal(await pending,null);
+  assert.equal(signal.aborted,true);
+});
+
+test('a slow but steady restore is not cut off',async t=>{
+  const {machineKey,tryPrepared,STALL_MS}=await restoring(t);
+  const chunks=5, gap=STALL_MS-1000;
+  let signal, sent=0, abortedWhileSending=false;
+  t.mock.method(globalThis,'fetch',async(_,options)=>{
+    signal=options.signal;
+    return new Response(new ReadableStream({
+      pull(controller) {
+        return new Promise(resolve=>setTimeout(()=>{
+          abortedWhileSending||=signal.aborted;
+          controller.enqueue(new Uint8Array([++sent]));
+          if(sent===chunks)controller.close();
+          resolve();
+        },gap));
+      },
+    }));
+  });
+  // The digest does not match the stream, so the attempt ends after it
+  // reads every byte: what counts is that it was not cut off before.
+  const spec={machine:machineKey(),sha256:sha(Buffer.from('other')),bytes:chunks,raw:chunks,encoding:'raw'};
+  const pending=tryPrepared('./',assert.fail,new AbortController().signal,spec,assert.fail);
+  for(let i=0;i<chunks;i++){
+    await flush();
+    t.mock.timers.tick(gap);
+  }
+  assert.equal(await pending,null);
+  assert.equal(sent,chunks);
+  assert.equal(abortedWhileSending,false);
+  assert.ok(chunks*gap>STALL_MS,'the whole read takes longer than the stall time');
+});
+
+test('a pack that cannot be fetched at all is done without; a needed file is not',async t=>{
+  const files={'libv86.mjs':'export class V86 {}','v86.wasm':'w','seabios.bin':'s','vgabios.bin':'v',
+    'linux.bin':'l','boot.cpio':'b'};
+  const assets=Object.fromEntries(Object.entries(files).map(([n,b])=>['/'+n,{bytes:b.length,sha256:sha(b)}]));
+  const manifest=JSON.stringify({version:'0.1.0-rc.4','c-dev':{size:1,parts:[]},base:{size:1,parts:[]},chunk:1,
+    files:Object.fromEntries(Object.entries(files).map(([n,b])=>[n,sha(b)]))});
+  const pack={path:'packs/boot-0.gz',bytes:4,sha256:'0'.repeat(64),raw:1,keys:[]};
+  const boot=await fixture(t,manifest,false,assets,{boot:[pack],gcc:[]});
+  const asked=[];
+  const fetch=t.mock.method(globalThis,'fetch',async url=>{
+    const name=url.pathname.slice(1);
+    asked.push(name);
+    if(name==='c-dev.json')return new Response(manifest);
+    if(name===pack.path)throw TypeError('Failed to fetch');
+    return new Response(files[name]);
+  });
+  // Without the pack the boot goes on to start the emulator, which this test
+  // environment cannot import. Any error but the pack's own shows it went on.
+  const error=await boot('c-dev','./',assert.fail).then(()=>null,e=>e);
+  assert.ok(asked.includes(pack.path));
+  assert.ok(error&&!/Failed to fetch/.test(String(error)),String(error));
+  fetch.mock.mockImplementation(async url=>{
+    if(url.pathname==='/c-dev.json')return new Response(manifest);
+    if(url.pathname==='/linux.bin')throw TypeError('Failed to fetch');
+    return new Response(files[url.pathname.slice(1)]??'');
+  });
+  await assert.rejects(boot('c-dev','./',assert.fail),/Failed to fetch/);
 });

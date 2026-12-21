@@ -44,7 +44,7 @@ import tempfile
 
 import fetch
 
-VERSION = 'v0.2.0-rc.1'
+VERSION = 'v0.2.0-rc.2'
 SHARED = 'https://github.com/snowch-labs/course-and-lab-shared/releases/download/'
 SOURCE = 'complete-corresponding-source.tar'
 BUNDLE = 'complete-offline-release.tar'
