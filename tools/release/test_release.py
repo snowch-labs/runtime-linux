@@ -466,6 +466,10 @@ class Release(Temp):
         self.assertLessEqual({n for n, r in pages.items() if r['kind'] in ('notice', 'licence')}, listed)
         self.assertIn('SHA256SUMS', listed)
         self.assertNotIn('status.json', ' '.join(listed))
+        # Each row carries its inventory kind, so the worker can find the notice and licence rows.
+        self.assertEqual({r['path']: r['kind'] for r in manifest['files']},
+                         {n: r['kind'] for n, r in pages.items() if n != offline_files.MANIFEST})
+        self.assertIn('notice', {r['kind'] for r in manifest['files']})
         # SHA256SUMS was written before the manifest, so only the manifest lists both.
         self.assertNotIn(offline_files.MANIFEST, common.read_sums((folder/'SHA256SUMS').read_text()))
         self.assertEqual(offline_files.check(folder, data, fx.SITE), len(pages) - 1)
@@ -495,12 +499,14 @@ class Release(Temp):
         data = common.read_json(out/'release'/'inventory.json')
         path = folder/offline_files.MANIFEST
         good = json.loads(path.read_bytes())
-        for change in ('drop-licence', 'drop-notice', 'size'):
+        for change in ('drop-licence', 'drop-notice', 'size', 'kind'):
             m = json.loads(json.dumps(good))
             if change == 'drop-licence':
                 m['files'] = [r for r in m['files'] if r['path'] != 'licences/supplement/LGPL-2.1']
             elif change == 'drop-notice':
                 m['files'] = [r for r in m['files'] if r['path'] != 'notices/supplement/TinyCC-copyright']
+            elif change == 'kind':
+                next(r for r in m['files'] if r['kind'] == 'licence')['kind'] = 'runtime'
             else:
                 m['files'][0]['size'] += 1
             path.write_text(json.dumps(m))

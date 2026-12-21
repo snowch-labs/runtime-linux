@@ -10,8 +10,10 @@ page is written, and manifest() last, over the final folder:
 - frame.html, with the runtime name and version, a link to the notices
   page, and the source files, the offline archive, the release page and the
   reporting route as plain links beside the save control;
-- offline-manifest.json: path, size and SHA-256 of every file in the
-  folder except itself.
+- offline-manifest.json: path, size, SHA-256 and inventory kind of every
+  file in the folder except itself. The kind lets the worker find the
+  notice and licence rows, which it keeps before any other file (contract
+  section 3, save rule 9). It cannot read inventory.json.
 
 The folder's SHA256SUMS is written before the manifest, so it lists every
 file except itself and the manifest. The manifest lists SHA256SUMS. The
@@ -71,17 +73,21 @@ def add(folder, s, v, built, policy_sources, archive_name, here=HERE):
     return {n: common.sha256_file(folder/n) for n in (*COPIED, FRAME)}
 
 
-def rows(folder):
+def rows(folder, kinds):
     folder = Path(folder)
-    return [dict(path=n, size=(folder/n).stat().st_size, sha256=common.sha256_file(folder/n))
-            for n in common.tree_files(folder) if n != MANIFEST]
+    names = [n for n in common.tree_files(folder) if n != MANIFEST]
+    require(all(n in kinds for n in names), 'A file has no inventory kind')
+    return [dict(path=n, size=(folder/n).stat().st_size, sha256=common.sha256_file(folder/n), kind=kinds[n])
+            for n in names]
 
 
-def manifest(folder, s, v):
-    """Write offline-manifest.json over the final folder. Return its SHA-256."""
+def manifest(folder, s, v, kinds):
+    """Write offline-manifest.json over the final folder. Return its SHA-256.
+
+    kinds: name -> inventory kind, as inventory.components() gives it."""
     folder = Path(folder)
     require(not (folder/MANIFEST).exists(), MANIFEST + ' exists')
-    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder)))
+    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder, kinds)))
     (folder/MANIFEST).write_bytes(data)
     return hashlib.sha256(data).hexdigest()
 
@@ -94,11 +100,11 @@ def check(folder, inventory, s):
     data = json.loads((folder/MANIFEST).read_bytes())
     require(set(data) == {'runtime', 'version', 'files'} and data['runtime'] == s['runtime'] and data['version'] == v,
             'Unexpected ' + MANIFEST)
-    listed = {r['path']: (r['size'], r['sha256']) for r in data['files']}
+    listed = {r['path']: (r['size'], r['sha256'], r['kind']) for r in data['files']}
     require(len(listed) == len(data['files']), 'Repeated row in ' + MANIFEST)
     pages = {r['path'][len(prefix):]: r for r in inventory['files'] if 'path' in r}
     require(MANIFEST in pages, 'The inventory has no row for ' + MANIFEST)
-    want = {n: (r['size'], r['sha256']) for n, r in pages.items() if n != MANIFEST}
+    want = {n: (r['size'], r['sha256'], r['kind']) for n, r in pages.items() if n != MANIFEST}
     require(listed == want, MANIFEST + ' differs from the inventory\'s Pages rows')
     missing = [n for n, r in pages.items() if r['kind'] in ('notice', 'licence') and n not in listed]
     require(not missing, 'Rule 8: ' + MANIFEST + ' lacks notice or licence files: ' + ', '.join(missing[:5]))

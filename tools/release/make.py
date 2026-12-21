@@ -99,10 +99,10 @@ def make(tree, build, base_source, v, commit, pin, size, output, s=None, p=None,
     built = {x.name: (x.stat().st_size, common.sha256_file(x)) for x in sorted(out_sources.iterdir())}
     added |= offline_files.add(folder, s, v, built, policy['sources'], archive.name(s, v), **offline)
     names = sorted(common.tree_files(folder) + ['index.html', offline_files.MANIFEST], key=common.by_parts)
-    comps, _ = inv.components(policy, texts, names)
+    comps, kinds = inv.components(policy, texts, names)
     index.write_text(notices.page(s, v, commit, comps, texts, policy['sources'], built))
     common.write_sums(folder)
-    offline_files.manifest(folder, s, v)
+    offline_files.manifest(folder, s, v, kinds)
     data, sums = inv.build(folder, out_sources, v, commit, s, p)
     offline_files.check(folder, data, s)
     release = output/'release'

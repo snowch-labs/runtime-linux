@@ -12,15 +12,24 @@ const VERSION = 'v0.2.0-rc.1';
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const MODULES = Object.fromEntries(frame.START_MODULES.map((name) => [name, 'module ' + name]));
 const FILES = {...MODULES, 'loader.mjs': 'loader', 'prepared.gz': 'state'.repeat(100), 'index.html': '<p>notices',
-  'licences/MIT': 'mit', 'SHA256SUMS': 'sums'};
+  'licences/MIT': 'mit', 'SHA256SUMS': 'sums', 'frame.html': '<p>frame', 'frame.mjs': 'frame module'};
 const COUNT = Object.keys(FILES).length;
+// The notice and licence rows, which the worker keeps before any other file.
+const NOTICES = ['index.html', 'licences/MIT', 'SHA256SUMS'];
+const kindOf = (path) => path.startsWith('licences/') ? 'licence' : NOTICES.includes(path) ? 'notice' : 'runtime';
 const manifestOf = (files) => ({runtime: 'runtime-linux', version: VERSION,
-  files: Object.entries(files).map(([path, text]) => ({path, size: Buffer.byteLength(text), sha256: sha(text)}))});
+  files: Object.entries(files).map(([path, text]) => ({path, size: Buffer.byteLength(text), sha256: sha(text),
+    kind: kindOf(path)}))});
+const TOTAL = Object.values(FILES).reduce((n, t) => n + Buffer.byteLength(t), 0);
 const bytes = (value) => new TextEncoder().encode(JSON.stringify(value));
 
 class FakeCache {
-  constructor() { this.map = new Map(); }
-  async put(url, response) { this.map.set(url, new Uint8Array(await response.arrayBuffer())); }
+  constructor(room = Infinity) { this.map = new Map(); this.room = room; }
+  async put(url, response) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!this.map.has(url) && this.map.size >= this.room) throw new DOMException('full', 'QuotaExceededError');
+    this.map.set(url, bytes);
+  }
   async match(url) { const b = this.map.get(url); return b ? new Response(b.slice()) : undefined; }
   async keys() { return [...this.map.keys()].map((url) => ({url})); }
 }
@@ -58,15 +67,29 @@ function site({files = FILES, status = {versions: {[VERSION]: {state: 'hosted'}}
 function env(over = {}) {
   const s = over.site ?? site();
   const caches = new FakeCaches();
-  let launched = 0;
-  const guest = {run: async (script) => ({status: 0, expired: false, out: 'ran ' + script, err: ''}),
-    close: async () => {}};
-  return {s, caches, get launched() { return launched; }, env: {
+  let launched = 0, fail = null, closed = 0;
+  const events = [], missing = [];
+  // As guest.mjs: close() ends a waiting run with "Stopped".
+  let stopRun = null;
+  const guest = {run: async (script) => script === 'hang' ? new Promise((_, no) => { stopRun = no; }) :
+    ({status: 0, expired: false, out: 'ran ' + script, err: ''}),
+  close: async () => { closed++; stopRun?.(Error('Stopped')); }};
+  const vm = {v86: {cpu: {memory_size: [256 * 1024 * 1024], wasm_memory: {buffer: {byteLength: 300 * 1024 * 1024}}}}};
+  const t = {s, caches, events, missing, online: true, get launched() { return launched; }, get closed() { return closed; },
+    fail: (e) => fail(e)};
+  t.env = {
     base: BASE, version: VERSION, runtime: 'runtime-linux', caches, fetcher: s.fetcher,
     activated: () => over.activated ?? true, storage: {persist: async () => false,
       estimate: async () => ({usage: 1, quota: 2}), persisted: async () => false},
-    importRuntime: async () => ({launch: async () => { launched++; return {vm: {}, guest, restored: true}; }}),
-  }};
+    emit: (e) => events.push(e), missing: () => missing.slice(), online: () => t.online,
+    importRuntime: async () => ({launch: async (signal, onFail) => {
+      launched++;
+      fail = onFail;
+      if (over.fallback) onFail(Error('restore failed'));
+      return {vm, guest, restored: !over.fallback};
+    }}),
+  };
+  return t;
 }
 
 const noSleep = async () => {};
@@ -75,18 +98,21 @@ test('the manifest is checked before anything is saved', () => {
   const good = manifestOf(FILES);
   assert.equal(frame.readManifest(bytes(good), VERSION).files.length, COUNT);
   for (const bad of [{...good, version: 'v0.1.0'}, {...good, files: []},
-    {...good, files: [{path: '../x', size: 1, sha256: '0'.repeat(64)}]},
-    {...good, files: [{path: '/x', size: 1, sha256: '0'.repeat(64)}]},
-    {...good, files: [{path: frame.MANIFEST, size: 1, sha256: '0'.repeat(64)}]},
+    {...good, files: [{path: '../x', size: 1, sha256: '0'.repeat(64), kind: 'runtime'}]},
+    {...good, files: [{path: '/x', size: 1, sha256: '0'.repeat(64), kind: 'runtime'}]},
+    {...good, files: [{path: frame.MANIFEST, size: 1, sha256: '0'.repeat(64), kind: 'runtime'}]},
     {...good, files: [good.files[0], good.files[0]]},
-    {...good, files: [{path: 'x', size: '1', sha256: '0'.repeat(64)}]}])
+    {...good, files: [{path: 'x', size: '1', sha256: '0'.repeat(64), kind: 'runtime'}]},
+    {...good, files: [{path: 'x', size: 1, sha256: '0'.repeat(64)}]},
+    {...good, files: [{path: 'x', size: 1, sha256: '0'.repeat(64), kind: 'source'}]}])
     assert.throws(() => frame.readManifest(bytes(bad), VERSION), /Unexpected offline manifest/);
 });
 
 test('save checks decoded bytes, keeps the manifest and reuses what verifies', async () => {
   const {caches, env: e, s} = env();
   const commands = frame.commands(e);
-  assert.deepEqual(await commands.hello(), {runtime: 'runtime-linux', version: VERSION, base: BASE, saved: 'none'});
+  assert.deepEqual(await commands.hello(), {runtime: 'runtime-linux', version: VERSION, base: BASE, saved: 'none',
+    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);
@@ -95,6 +121,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   assert.equal(cache.map.has(new URL('../status.json', BASE).href), false, 'status.json is never stored');
   assert.ok(s.log.filter((r) => r.url.startsWith(BASE)).every((r) => r.header === '1' && r.cache === 'no-store'));
   assert.equal((await commands.hello()).saved, 'complete');
+  assert.deepEqual((await commands.hello()).kept, {files: COUNT, bytes: TOTAL});
   assert.equal((await commands.verify()).complete, true);
   // Damage one file and remove another: a repair fetches only those two.
   cache.map.set(BASE + 'loader.mjs', new TextEncoder().encode('LOADER'));
@@ -208,42 +235,301 @@ test('the port answers with the result, a code or progress', async () => {
     {id: 2, ok: false, code: 'x', error: 'nope', detail: null}, {id: 3, ok: false, code: 'unknown', error: 'Unknown command'}]);
 });
 
+// A response as a same-origin fetch gives it: type 'basic', also when cloned.
+function basic(body, init) {
+  const response = new Response(body, init);
+  Object.defineProperty(response, 'type', {value: 'basic'});
+  const clone = response.clone.bind(response);
+  response.clone = () => {
+    const c = clone();
+    Object.defineProperty(c, 'type', {value: 'basic'});
+    Object.defineProperty(c, 'redirected', {value: response.redirected});
+    return c;
+  };
+  return response;
+}
+
 // Load sw.js as a classic worker script into a fake worker scope.
-function worker(saved) {
+// net(url, init) answers the network; it gets the files of FILES by default.
+// httpCache: what the browser's HTTP cache holds (cache: 'only-if-cached').
+function worker({caches = new FakeCaches(), files = FILES, net, httpCache = ['frame.html', 'frame.mjs']} = {}) {
   const listeners = {};
-  const toNetwork = [];
+  const toNetwork = [], posted = [], waits = [], fromHttpCache = [];
+  const manifest = bytes(manifestOf(files));
+  const network = net ?? (async (url) => {
+    const path = url.slice(BASE.length);
+    if (path === frame.MANIFEST) return basic(manifest);
+    return path in files ? basic(files[path]) : basic('', {status: 404});
+  });
   const scope = {
     location: new URL('sw.js', BASE),
     addEventListener: (type, fn) => { listeners[type] = fn; },
-    clients: {claim: async () => 'claimed'},
-    caches: {match: async (url, {cacheName}) => (cacheName === frame.cacheName(BASE) && saved.has(url)
-      ? new Response('saved ' + url) : undefined)},
+    clients: {claim: async () => 'claimed', get: async (id) => ({postMessage: (m) => posted.push({id, m})})},
+    caches: {open: (n) => caches.open(n),
+      match: async (url, {cacheName}) => caches.all.has(cacheName) ? caches.all.get(cacheName).match(url) : undefined},
   };
   scope.self = scope;
   vm.runInNewContext(fs.readFileSync(new URL('./sw.js', import.meta.url), 'utf8'), {
-    ...scope, URL, Response, fetch: async (request) => { toNetwork.push(request.url); return new Response('network'); },
+    ...scope, URL, Response, TextDecoder, crypto: globalThis.crypto,
+    fetch: async (input, init = {}) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (init.cache === 'only-if-cached') {
+        fromHttpCache.push(url);
+        const path = url.slice(BASE.length);
+        if (!httpCache.includes(path)) throw TypeError('not cached');
+        return basic(files[path]);
+      }
+      toNetwork.push(url);
+      return network(url, init);
+    },
   });
-  async function request(url, {method = 'GET', headers = {}} = {}) {
+  const settle = async () => { while (waits.length) await waits.shift(); };
+  async function request(url, {method = 'GET', headers = {}, clientId = 'frame'} = {}) {
     let answered = null;
-    listeners.fetch({request: new Request(url, {method, headers}), respondWith: (p) => { answered = p; }});
-    return answered ? (await answered).text() : 'not handled';
+    listeners.fetch({request: new Request(url, {method, headers}), clientId,
+      respondWith: (p) => { answered = p; }, waitUntil: (p) => waits.push(p)});
+    if (!answered) return 'not handled';
+    try {
+      return await (await answered).text();
+    } finally {
+      await settle();
+    }
   }
-  return {listeners, request, toNetwork};
+  const cache = () => caches.all.get(frame.cacheName(BASE));
+  return {listeners, request, toNetwork, fromHttpCache, posted, caches, cache};
 }
 
-test('the worker serves the saved copy in its scope and nothing else', async () => {
-  const w = worker(new Set([BASE + 'loader.mjs', BASE + 'index.html']));
-  assert.equal(await w.request(BASE + 'loader.mjs'), 'saved ' + BASE + 'loader.mjs');
-  assert.equal(await w.request(BASE), 'saved ' + BASE + 'index.html', 'the folder address is the notices page');
-  assert.equal(await w.request(BASE + 'loader.mjs?x=1'), 'saved ' + BASE + 'loader.mjs');
-  assert.equal(await w.request(BASE + 'runtime.mjs'), 'network');
-  assert.deepEqual(w.toNetwork, [BASE + 'runtime.mjs']);
+test('the worker answers from the cache in its scope and nothing else', async () => {
+  const caches = new FakeCaches();
+  const saved = await caches.open(frame.cacheName(BASE));
+  await saved.put(BASE + 'loader.mjs', new Response('saved loader'));
+  await saved.put(BASE + 'index.html', new Response('saved notices'));
+  const w = worker({caches});
+  assert.equal(await w.request(BASE + 'loader.mjs'), 'saved loader');
+  assert.equal(await w.request(BASE), 'saved notices', 'the folder address is the notices page');
+  assert.equal(await w.request(BASE + 'loader.mjs?x=1'), 'saved loader');
   assert.equal(await w.request(new URL('../status.json', BASE).href), 'not handled');
   assert.equal(await w.request('https://example.test/runtime-linux/v0.2.0-rc.2/loader.mjs'), 'not handled');
   assert.equal(await w.request(BASE + 'loader.mjs', {headers: {[frame.SAVE_HEADER]: '1'}}), 'not handled');
   assert.equal(await w.request(BASE + 'loader.mjs', {method: 'POST'}), 'not handled');
+  assert.deepEqual(w.toNetwork, []);
   let waited;
   w.listeners.activate({waitUntil: (p) => { waited = p; }});
   assert.equal(await waited, 'claimed');
-  assert.equal(w.listeners.install, undefined, 'no skipWaiting');
+  assert.equal(w.listeners.install, undefined, 'nothing is fetched at install');
+});
+
+test('the worker keeps what the runtime fetches when it matches the manifest', async () => {
+  const w = worker();
+  assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
+  const cache = w.cache();
+  // The manifest and every notice and licence row first, then the file, then
+  // the frame's files from the HTTP cache only.
+  assert.deepEqual([...cache.map.keys()].sort(), [frame.MANIFEST, 'runtime.mjs', 'frame.html', 'frame.mjs',
+    ...NOTICES].map((n) => BASE + n).sort());
+  assert.deepEqual(w.toNetwork.sort(), [frame.MANIFEST, 'runtime.mjs', ...NOTICES].map((n) => BASE + n).sort(),
+    'only the start\'s own file, the manifest and the notices came from the network');
+  assert.deepEqual(w.fromHttpCache.sort(), [BASE + 'frame.html', BASE + 'frame.mjs']);
+  // A second request is answered from the cache, with no network.
+  const before = w.toNetwork.length;
+  assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
+  assert.equal(w.toNetwork.length, before);
+  // A query, or a file not in the manifest, is passed on and not kept.
+  await w.request(BASE + 'loader.mjs?x=1');
+  await w.request(BASE + 'other.bin');
+  assert.equal(cache.map.has(BASE + 'loader.mjs'), false);
+  assert.equal(cache.map.has(BASE + 'other.bin'), false);
+});
+
+test('the worker keeps nothing that differs, and nothing when keeping is off', async () => {
+  const changed = worker({net: async (url) => url.endsWith(frame.MANIFEST)
+    ? basic(bytes(manifestOf(FILES))) : basic('changed')});
+  assert.equal(await changed.request(BASE + 'runtime.mjs'), 'changed', 'the page still gets the network answer');
+  assert.deepEqual([...changed.cache().map.keys()], [BASE + frame.MANIFEST]);
+  const moved = worker({net: async (url) => {
+    if (url.endsWith(frame.MANIFEST)) return basic(bytes(manifestOf(FILES)));
+    const r = basic(FILES['runtime.mjs']);
+    Object.defineProperty(r, 'redirected', {value: true});
+    return r;
+  }});
+  await moved.request(BASE + 'runtime.mjs');
+  assert.equal(moved.cache().map.has(BASE + 'runtime.mjs'), false, 'a redirected answer is not kept');
+  const opaque = worker({net: async (url) => url.endsWith(frame.MANIFEST)
+    ? basic(bytes(manifestOf(FILES))) : new Response(FILES['runtime.mjs'])});
+  await opaque.request(BASE + 'runtime.mjs');
+  assert.equal(opaque.cache().map.has(BASE + 'runtime.mjs'), false, 'only a basic answer is kept');
+  // Keeping off: no cache is made at all.
+  const caches = new FakeCaches();
+  await frame.commands({...env().env, caches}).keep({on: false});
+  const off = worker({caches});
+  assert.equal(await off.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
+  assert.equal(off.cache(), undefined);
+  assert.equal(off.toNetwork.includes(BASE + frame.MANIFEST), false);
+});
+
+test('a full device drops the copy, never the answer', async () => {
+  const caches = new FakeCaches();
+  caches.all.set(frame.cacheName(BASE), new FakeCache(1));
+  const w = worker({caches});
+  assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
+  assert.deepEqual([...w.cache().map.keys()], [BASE + frame.MANIFEST]);
+});
+
+test('the worker keeps nothing more until every notice is kept, and says which file it could not get', async () => {
+  let broken = true;
+  const manifest = bytes(manifestOf(FILES));
+  const w = worker({net: async (url) => {
+    const path = url.slice(BASE.length);
+    if (path === frame.MANIFEST) return basic(manifest);
+    if (path === 'licences/MIT' && broken) return basic('changed licence');
+    return basic(FILES[path]);
+  }});
+  assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
+  const kept = [...w.cache().map.keys()];
+  assert.equal(kept.includes(BASE + 'runtime.mjs'), false, 'no binary is kept without its notices');
+  assert.equal(kept.includes(BASE + 'licences/MIT'), false);
+  broken = false;
+  await w.request(BASE + 'loader.mjs');
+  assert.ok(w.cache().map.has(BASE + 'loader.mjs'), 'keeping goes on once every notice is kept');
+  assert.ok(w.cache().map.has(BASE + 'licences/MIT'));
+  const offline = worker({caches: w.caches, net: async () => { throw TypeError('Failed to fetch'); }});
+  await assert.rejects(offline.request(BASE + 'c-dev/7.bin'), TypeError);
+  assert.deepEqual(JSON.parse(JSON.stringify(offline.posted)),
+    [{id: 'frame', m: {type: 'runtime-missing', path: 'c-dev/7.bin'}}]);
+  assert.equal(await offline.request(BASE + 'index.html'), FILES['index.html'], 'the notices are there offline');
+});
+
+test('usage reports what is kept, the totals and other versions', async () => {
+  const t = env();
+  const commands = frame.commands(t.env);
+  assert.deepEqual(await commands.usage(), {version: VERSION, saved: 'none', kept: {files: 0, bytes: 0},
+    total: {files: COUNT, bytes: TOTAL}, keep: true, others: []});
+  // Files kept from a visit: kept, but not saved.
+  const w = worker({caches: t.caches});
+  await w.request(BASE + 'runtime.mjs');
+  const kept = await commands.usage();
+  assert.equal(kept.saved, 'none');
+  assert.equal(kept.kept.files, 2 + NOTICES.length + 1);
+  assert.equal((await commands.hello()).saved, 'none', 'a copy kept from visits is never saved');
+  const old = 'https://example.test/runtime-linux/v0.1.0/';
+  const cache = await t.caches.open(frame.cacheName(old));
+  await cache.put(old + 'x', new Response('x'));
+  assert.deepEqual((await commands.usage()).others, [{version: 'v0.1.0', base: old, files: 1, bytes: null}]);
+});
+
+test('a save can resume only after the learner asked for one', async () => {
+  const t = env({activated: false});
+  const commands = frame.commands(t.env);
+  await assert.rejects(commands.save({resume: true}), {code: 'needs-user-action'});
+  const first = await commands.save({}, null, true);
+  assert.equal(first.resumed, false);
+  const again = await commands.save({resume: true});
+  assert.deepEqual([again.resumed, again.complete, again.reused], [true, true, COUNT]);
+  await assert.rejects(commands.save({}), {code: 'needs-user-action'}, 'a save without resume still needs the learner');
+});
+
+test('a save stops at the first quota error', async () => {
+  const t = env();
+  t.caches.all.set(frame.cacheName(BASE), new FakeCache(3));
+  const result = await frame.commands(t.env).save({});
+  assert.equal(result.code, 'quota');
+  assert.equal(result.complete, false);
+  assert.ok(result.fetched + result.errorCount < COUNT, 'it does not try every file');
+});
+
+test('keep turns keeping off for every version, and removing files keeps the setting', async () => {
+  const t = env();
+  const commands = frame.commands(t.env);
+  await assert.rejects(commands.keep({}), {code: 'bad-request'});
+  assert.deepEqual(await commands.keep({on: false}), {keep: false});
+  assert.equal((await commands.hello()).keep, false);
+  const next = frame.commands({...t.env, base: 'https://example.test/runtime-linux/v0.2.0-rc.2/', version: 'v0.2.0-rc.2'});
+  assert.equal((await next.hello()).keep, false);
+  await commands.save({});
+  await commands.remove();
+  assert.equal((await commands.hello()).keep, false);
+  await commands.keep({on: true});
+  assert.equal((await commands.hello()).keep, true);
+});
+
+test('remove takes another version only on the learner\'s request', async () => {
+  const t = env();
+  const old = 'https://example.test/runtime-linux/v0.1.0/';
+  await t.caches.open(frame.cacheName(old));
+  await t.caches.open(frame.cacheName(BASE));
+  await assert.rejects(frame.commands({...t.env, activated: () => false}).remove({version: 'v0.1.0'}),
+    {code: 'needs-user-action'});
+  const commands = frame.commands(t.env);
+  await assert.rejects(commands.remove({version: '../x'}), {code: 'bad-version'});
+  assert.deepEqual(await commands.remove({version: 'v0.1.0'}), {removed: true});
+  assert.deepEqual(await t.caches.keys(), [frame.cacheName(BASE)]);
+});
+
+test('a crash after the start stops Linux, ends the run and tells the course in plain words', async () => {
+  const t = env();
+  const commands = frame.commands(t.env);
+  await commands.start();
+  const status = await commands.status();
+  assert.deepEqual(status.memory, {guest: 256 * 1024 * 1024, emulator: 300 * 1024 * 1024});
+  const hanging = commands.run({script: 'hang'});
+  t.online = false;
+  t.missing.push('c-dev/773.bin');
+  t.fail(TypeError('Failed to fetch'));
+  assert.equal(t.closed, 1, 'Linux stops at once');
+  await assert.rejects(hanging, {code: 'offline-missing', message: /not on this device \(c-dev\/773.bin\)/});
+  assert.equal(t.events.length, 1);
+  assert.equal(t.events[0].event, 'crash');
+  assert.equal(t.events[0].code, 'offline-missing');
+  assert.deepEqual(t.events[0].detail.missing, ['c-dev/773.bin']);
+  assert.equal(t.closed, 1);
+  await assert.rejects(commands.run({script: 'true'}), {code: 'not-started'});
+  assert.equal((await commands.status()).memory, null);
+  // A second failure report after the stop is ignored.
+  await t.fail(Error('late'));
+  assert.equal(t.events.length, 1);
+  // Online, with nothing missing: a plain crash.
+  assert.deepEqual(frame.crashed(Error('emulator error')).code, 'crash');
+  assert.match(frame.crashed(Error('emulator error')).error, /^Linux stopped unexpectedly \(emulator error\)/);
+});
+
+test('a failed restore before the start is a fallback, not a crash', async () => {
+  const t = env({fallback: true});
+  const started = await frame.commands(t.env).start();
+  assert.deepEqual([started.restored, started.fallback], [false, 'restore failed']);
+  assert.deepEqual(t.events, []);
+});
+
+test('the frame waits for its worker, but not for ever', async () => {
+  assert.equal(await frame.controlled({controller: {}}), true);
+  const listeners = {};
+  const container = {controller: null, addEventListener: (type, fn) => { listeners[type] = fn; }};
+  const waiting = frame.controlled(container, 1000);
+  listeners.controllerchange();
+  assert.equal(await waiting, true);
+  assert.equal(await frame.controlled({controller: null, addEventListener() {}}, 10), false);
+});
+
+test('the frame gives the same TinyCC command as the runtime', () => {
+  const block = (file) => {
+    const text = fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    const start = text.indexOf("const lib = '/usr/lib/x86_64-linux-gnu';");
+    return text.slice(start, text.indexOf('});', start) + 3);
+  };
+  assert.ok(block('../runtime/runtime.mjs').length > 100);
+  assert.equal(block('./frame.mjs'), block('../runtime/runtime.mjs'));
+  assert.match(frame.tinycc.command, /^\/tmp\/tiny\/tcc /);
+});
+
+test('kept files of a version withdrawn for a rights reason do not start, as a saved copy', async () => {
+  const t = env();
+  const w = worker({caches: t.caches});
+  await w.request(BASE + 'runtime.mjs');
+  assert.equal((await frame.commands(t.env).hello()).saved, 'none');
+  const withdrawn = {versions: {[VERSION]: {state: 'suspended', withdrawn: true, notice: 'Withdrawn for a rights reason.'}}};
+  await assert.rejects(frame.commands({...t.env, fetcher: site({status: withdrawn}).fetcher}).start(),
+    {code: 'withdrawn', message: 'Withdrawn for a rights reason.'});
+  assert.equal(t.launched, 0);
+  const warned = {versions: {[VERSION]: {state: 'suspended', reason: 'Source check failed.'}}};
+  const started = await frame.commands({...t.env, fetcher: site({status: warned}).fetcher}).start();
+  assert.deepEqual([started.status.warn, started.status.notice], [true, 'Source check failed.']);
 });

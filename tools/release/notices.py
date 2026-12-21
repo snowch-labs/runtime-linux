@@ -160,7 +160,7 @@ def page(s, v, commit, rows, texts, policy_sources, sources):
 <h2 id="copies">If you copy these files</h2>
 <p>Anyone who serves or passes on copies of these files distributes them and takes on the duties of their licences. Keep these notices, the licence texts and the source files with them. The offline archive on the release page holds all of them.</p>
 <h2 id="offline">Saved for offline use</h2>
-<p>This page and every notice and licence text it links to are part of this version's saved offline copy, so they open without a connection. The source links need a connection. The project keeps every source file at the addresses above, on the release page. It removes one only by the owner's recorded decision in an incident, and then publishes a corrected file beside it. The offline archive on the release page holds every source file with this version's files.</p>
+<p>This page and every notice and licence text it links to are part of this version's saved offline copy, so they open without a connection. When the browser keeps this version's files from visits, without a full save, it keeps this page and every notice and licence text first, each checked, and keeps nothing else until they are all kept. The source links need a connection. The project keeps every source file at the addresses above, on the release page. It removes one only by the owner's recorded decision in an incident, and then publishes a corrected file beside it. The offline archive on the release page holds every source file with this version's files.</p>
 <h2 id="report">Report a problem</h2>
 <p>If a source file is missing, does not download or does not match its SHA-256, {link(s["report"], "report it")}.</p>
 </main>

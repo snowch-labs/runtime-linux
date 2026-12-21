@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
-// Check the offline files on a built version folder in headless Chrome:
-// save through the frame's button, refuse every request, reload, and start
-// the runtime and run GCC from the saved copy. Every request is answered on
-// 127.0.0.1, gzipped where the browser accepts it, as Pages does.
+// Check the offline files on a built version folder in headless Chrome.
+// Every request is answered on 127.0.0.1, gzipped where the browser accepts
+// it, as Pages does. In order:
+// 1. keep as you go: a first visit starts Linux and builds with GCC and
+//    TinyCC; the worker keeps what it fetched, after every notice and
+//    licence file;
+// 2. a second visit online fetches no runtime file from the server;
+// 3. with every request refused, Linux starts and builds from the kept
+//    files; a command that needs a file not kept stops Linux with a plain
+//    message and a crash event;
+// 4. the full save through the frame's button, a resume, and a start and a
+//    GCC build from the saved copy with every request refused.
 //
 // Usage: node offline/check.cjs SITE VERSION
 //   SITE     the site/ folder make.py wrote, holding runtime-linux/<version>/
@@ -22,7 +30,7 @@ const TYPES = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '
 const PROGRAM = '#include <stdio.h>\nint main(void){int s=0;for(int i=1;i<=10;i++)s+=i;printf("sum %d\\n",s);return 0;}\n';
 
 function serve(root, folder, version) {
-  const state = {online: true, requests: 0, refused: 0};
+  const state = {online: true, requests: 0, refused: 0, log: []};
   const status = Buffer.from(JSON.stringify({runtime: 'runtime-linux', versions: {[version]: {state: 'hosted'}}}));
   const server = http.createServer((req, res) => {
     state.requests++;
@@ -31,6 +39,7 @@ function serve(root, folder, version) {
       return req.socket.destroy();
     }
     const name = decodeURIComponent(new URL(req.url, 'http://local').pathname);
+    state.log.push(name);
     let body;
     if (name === '/' + folder + 'status.json') body = status;
     else {
@@ -51,11 +60,13 @@ function serve(root, folder, version) {
     port: server.address().port})));
 }
 
-// Runs in the frame: connect a port and send commands.
+// Runs in the frame: connect a port and send commands. Collects events.
 async function talk(commands) {
   const channel = new MessageChannel();
   const replies = new Map();
+  const events = [];
   channel.port1.onmessage = ({data}) => {
+    if (data.event) return events.push(data);
     if (data.progress) return;
     replies.get(data.id)?.(data);
   };
@@ -68,9 +79,39 @@ async function talk(commands) {
   await connected;
   const out = {};
   let id = 0;
-  for (const [cmd, args] of commands) out[cmd] = await ask(++id, {id, cmd, args});
+  for (const [cmd, args, key = cmd] of commands) {
+    // 'idle' waits until the page's transient user activation has lapsed:
+    // Playwright gives evaluate() one.
+    if (cmd === 'idle') {
+      while (navigator.userActivation.isActive) await new Promise((resolve) => setTimeout(resolve, 250));
+      out[key] = {ok: true};
+      continue;
+    }
+    out[key] = await ask(++id, {id, cmd, args});
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  out.events = events;
   return out;
 }
+
+const gcc = ['run', {script: 'gcc -x c -o /tmp/sum - && /tmp/sum', input: PROGRAM}, 'gcc'];
+// TinyCC's command comes from hello, so the check uses what a course gets.
+const tinycc = (t) => ['run', {script: 'cat > /tmp/t.c && ' + t.command + ' -o /tmp/t /tmp/t.c' + t.libraries +
+  ' && /tmp/t', input: PROGRAM}, 'tinycc'];
+
+// Wait until the worker has kept what it fetched: the count stops growing.
+async function settled(page) {
+  let last = -1;
+  for (let i = 0; i < 60; i++) {
+    const usage = (await page.evaluate(talk, [['usage', {}]])).usage.result;
+    if (usage.kept.files === last) return usage;
+    last = usage.kept.files;
+    await page.waitForTimeout(1000);
+  }
+  throw Error('Keeping did not settle');
+}
+
+const ok = (reply) => assert.equal(reply.ok, true, JSON.stringify(reply));
 
 async function main([site, version]) {
   assert.ok(site && version, 'Usage: check.cjs SITE VERSION');
@@ -79,45 +120,107 @@ async function main([site, version]) {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, folder, version, 'offline-manifest.json'), 'utf8'));
   const {server, state, port} = await serve(root, folder, version);
   const base = `http://127.0.0.1:${port}/${folder}${version}/`;
+  const prefix = `/${folder}${version}/`;
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM, args: ['--no-proxy-server']});
-  const report = {base, files: manifest.files.length};
+  const notices = manifest.files.filter((f) => f.kind === 'notice' || f.kind === 'licence').map((f) => f.path);
+  const report = {base, files: manifest.files.length, notices: notices.length};
   try {
     const page = await (await browser.newContext()).newPage();
     page.on('console', (m) => m.type() === 'error' && console.error('page:', m.text()));
+
+    // 1. First visit: start, build with GCC and TinyCC, keep what was fetched.
     await page.goto(base + 'frame.html');
+    let started = Date.now();
+    const hello = (await page.evaluate(talk, [['hello', {}]])).hello.result;
+    assert.deepEqual([hello.saved, hello.kept.files, hello.keep], ['none', 0, true]);
+    const first = await page.evaluate(talk, [['start', {}], gcc, tinycc(hello.tinycc), ['status', {}]]);
+    ok(first.start);
+    ok(first.gcc);
+    ok(first.tinycc);
+    assert.equal(first.start.result.restored, true);
+    assert.equal(first.gcc.result.out, 'sum 55\n');
+    assert.equal(first.tinycc.result.out, 'sum 55\n');
+    assert.ok(first.status.result.memory.guest > 0 && first.status.result.memory.emulator > 0);
+    const kept = await settled(page);
+    report.first = {ms: Date.now() - started, kept: kept.kept, total: kept.total, memory: first.status.result.memory};
+    assert.equal(kept.saved, 'none');
+    assert.deepEqual(kept.total, {files: manifest.files.length,
+      bytes: manifest.files.reduce((n, f) => n + f.size, 0)});
+    const names = await page.evaluate(async (c) => (await (await caches.open(c)).keys()).map((r) => r.url), 'runtime ' + base);
+    for (const n of [...notices, 'frame.html', 'frame.mjs', 'prepared.gz', 'loader.mjs'])
+      assert.ok(names.includes(base + n), 'kept ' + n);
+
+    // 2. Second visit online: no runtime file comes from the server.
+    state.log.length = 0;
+    await page.reload();
+    started = Date.now();
+    const second = await page.evaluate(talk, [['start', {}], gcc]);
+    ok(second.start);
+    ok(second.gcc);
+    report.second = {ms: Date.now() - started, server: [...new Set(state.log)]};
+    const fetched = state.log.filter((n) => n.startsWith(prefix) && n !== prefix + 'sw.js');
+    assert.deepEqual(fetched, [], 'runtime files fetched again: ' + fetched.join(', '));
+
+    // 3. Every request refused: start and build from the kept files, then a
+    // command that needs a file that was never kept.
+    state.online = false;
+    await page.reload();
+    const offline = await page.evaluate(talk, [['hello', {}], ['start', {}], gcc, tinycc(hello.tinycc),
+      ['run', {script: 'gdb --version'}, 'gdb'], ['run', {script: 'true'}, 'after']]);
+    ok(offline.start);
+    ok(offline.gcc);
+    ok(offline.tinycc);
+    assert.equal(offline.hello.result.saved, 'none');
+    assert.equal(offline.gdb.ok, false);
+    assert.equal(offline.gdb.code, 'offline-missing', JSON.stringify(offline.gdb));
+    assert.match(offline.gdb.error, /not on this device/);
+    assert.equal(offline.after.code, 'not-started');
+    assert.equal(offline.events.length, 1);
+    assert.equal(offline.events[0].event, 'crash');
+    report.offline = {gdb: offline.gdb.error, event: offline.events[0].code, refused: state.refused};
+
+    // 4. The full save through the button, a resume, and a start from the
+    // saved copy with every request refused.
+    state.online = true;
+    await page.reload();
     await page.evaluate(() => navigator.serviceWorker.ready);
-    const started = Date.now();
+    started = Date.now();
     await page.click('#save');
     await page.waitForFunction(() => /checked|stopped|cannot|not hosted|failed/i.test(
       document.getElementById('state').textContent), null, {timeout: 900000, polling: 1000});
     report.save = {text: await page.textContent('#state'), ms: Date.now() - started};
     assert.equal(report.save.text, 'Saved for offline use, and every file checked.');
-    report.verify = (await page.evaluate(talk, [['verify', {}]])).verify.result;
+    // A resume must work without a fresh user action.
+    const after = await page.evaluate(talk, [['verify', {}], ['idle', {}], ['save', {resume: true}], ['usage', {}]]);
+    report.verify = after.verify.result;
     assert.equal(report.verify.complete, true);
     assert.equal(report.verify.ok, manifest.files.length);
+    ok(after.save);
+    assert.deepEqual([after.save.result.resumed, after.save.result.reused], [true, manifest.files.length]);
+    assert.equal(after.usage.result.saved, 'complete');
 
     state.online = false;
     await page.reload();
-    report.offline = await page.evaluate(talk, [['hello', {}], ['start', {}],
-      ['run', {script: 'gcc -x c -o /tmp/sum - && /tmp/sum', input: PROGRAM}]]);
-    report.offline.controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
-    report.offline.notices = await page.evaluate(async () => {
+    report.saved = await page.evaluate(talk, [['hello', {}], ['start', {}], gcc]);
+    report.saved.controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
+    report.saved.notices = await page.evaluate(async () => {
       const r = await fetch('index.html');
       return {status: r.status, heading: (await r.text()).includes('Complete corresponding source')};
     });
-    report.offline.folder = await page.evaluate(async () => {
+    report.saved.folder = await page.evaluate(async () => {
       const r = await fetch('./');
       return {status: r.status, heading: (await r.text()).includes('Complete corresponding source')};
     });
     report.refused = state.refused;
-    assert.equal(report.offline.controlled, true);
-    assert.equal(report.offline.hello.result.saved, 'complete');
-    assert.equal(report.offline.start.ok, true, JSON.stringify(report.offline.start));
-    assert.deepEqual(report.offline.notices, {status: 200, heading: true});
-    assert.deepEqual(report.offline.folder, {status: 200, heading: true});
-    assert.equal(report.offline.start.result.checked.modules, 6);
-    assert.equal(report.offline.run.ok, true, JSON.stringify(report.offline.run));
-    assert.equal(report.offline.run.result.out, 'sum 55\n');
+    assert.equal(report.saved.controlled, true);
+    assert.equal(report.saved.hello.result.saved, 'complete');
+    ok(report.saved.start);
+    assert.deepEqual(report.saved.notices, {status: 200, heading: true});
+    assert.deepEqual(report.saved.folder, {status: 200, heading: true});
+    assert.equal(report.saved.start.result.checked.modules, 6);
+    ok(report.saved.gcc);
+    assert.equal(report.saved.gcc.result.out, 'sum 55\n');
+    report.saved = {start: report.saved.start.result.restored, gcc: report.saved.gcc.result.out};
   } finally {
     await browser.close();
     server.close();
