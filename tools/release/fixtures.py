@@ -101,6 +101,12 @@ def build(root):
     return Path(root)
 
 
+# As tools/capture/stage.cjs puts it first in loader.mjs and runtime.mjs.
+DIRECTIONS = (f"// runtime-linux {VERSION}\n// Notices and source: {common.base(SITE, VERSION)}index.html\n"
+              f"// Release page: https://github.com/snowch-labs/runtime-linux/releases/tag/runtime-linux-{VERSION}\n"
+              ).encode()
+
+
 def tree(root, state=STATE, address=None):
     """A sealed version folder, as stage.cjs leaves it."""
     root = Path(root)
@@ -114,7 +120,8 @@ def tree(root, state=STATE, address=None):
         'index.html': RC4_INDEX, 'LICENSE': b'MIT licence\n', 'licences/common-licenses/GPL-2': b'GPL-2 text\n',
         'licences/notices/linux': b'linux notice\n', 'licences/notices/libc6': b'libc notice\n',
         'linux.bin': b'kernel', 'base.json': b'{}', 'base/0.bin': b'block0', 'base/1.bin': b'block1',
-        'loader.mjs': b'// loader\n', 'runtime.mjs': b'// runtime\n', 'profile-data.mjs': data.encode(),
+        'loader.mjs': DIRECTIONS + b'// loader\n', 'runtime.mjs': DIRECTIONS + b'// runtime\n',
+        'profile-data.mjs': data.encode(),
         'prepared.gz': state, 'c-dev.json': CDEV, 'packs/p.gz': b'pack',
         **{f'c-dev/{i}.bin': b for i, b in enumerate(BLOCKS)},
     }

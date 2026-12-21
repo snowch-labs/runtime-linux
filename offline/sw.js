@@ -7,9 +7,13 @@
 // and keeps a copy of the answer when the decoded bytes have the size and
 // SHA-256 that offline-manifest.json lists ("keep as you go", contract
 // section 3, save rules 1 and 9). Before it keeps any other file of the
-// version, it keeps the manifest and every notice and licence row, each
-// checked; if one cannot be kept, it keeps nothing more of the version
+// version, it keeps every notice and licence row, each checked, and then
+// the manifest; if one cannot be kept, it keeps nothing more of the version
 // until it can. Those are the only files it fetches that a start did not.
+// The manifest goes in last, here and in a save, so a cache that holds it
+// holds every notice and licence file. Before it keeps a file, it checks
+// that the cache it puts the file in holds the manifest. If not, as when
+// the cache was removed while this worker lived, it starts again.
 // The frame's own two files load before this worker controls the frame; it
 // keeps them from the browser's HTTP cache only, never from the network.
 // A learner can turn keeping off (frame.mjs keep()). The full save stays
@@ -33,6 +37,8 @@ const FIRST = ['frame.html', 'frame.mjs'];
 const KINDS = ['runtime', 'notice', 'licence'];
 const NOTICE = ['notice', 'licence'];
 
+// rows: the manifest, read once. ready: whether every notice and licence
+// row is kept, then the manifest; reset when a cache lacks the manifest.
 let rows = null, ready = null;
 
 const hex = (buffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -47,14 +53,14 @@ async function keeping() {
   return !mark || (await mark.json().catch(() => ({}))).on !== false;
 }
 
-// The manifest's rows by URL. Read from the cache, or from the network once
-// and then kept. The same checks as readManifest() in frame.mjs.
+// The manifest's bytes, and its rows by URL. Read from the cache, or from
+// the network once. notices() keeps it. The same checks as readManifest()
+// in frame.mjs.
 function manifest() {
   return rows ??= (async () => {
     const cache = await caches.open(CACHE);
-    let response = await cache.match(MANIFEST);
-    const fresh = !response;
-    if (fresh) response = await fetch(MANIFEST, {cache: 'no-store', redirect: 'error', headers: {[SAVE_HEADER]: '1'}});
+    const response = await cache.match(MANIFEST) ??
+      await fetch(MANIFEST, {cache: 'no-store', redirect: 'error', headers: {[SAVE_HEADER]: '1'}});
     if (!response.ok) throw Error('No offline manifest');
     const bytes = await response.arrayBuffer();
     const m = JSON.parse(new TextDecoder().decode(bytes));
@@ -66,8 +72,7 @@ function manifest() {
         throw Error('Unexpected offline manifest row');
       map.set(SCOPE + f.path, f);
     }
-    if (fresh) await cache.put(MANIFEST, new Response(bytes, {headers: {'content-type': 'application/json'}}));
-    return map;
+    return {bytes, map};
   })().catch((error) => { rows = null; throw error; });
 }
 
@@ -80,12 +85,12 @@ async function store(cache, url, entry, response) {
     'content-type': response.headers.get('content-type') || 'application/octet-stream', 'x-sha256': entry.sha256}}));
 }
 
-// Save rule 9: the manifest and every notice and licence row, each checked,
-// before any other file. Resolves true when all are kept. On a failure it
-// resolves false and tries again at the next file.
+// Save rule 9: every notice and licence row, each checked, then the
+// manifest, before any other file. Resolves true when all are kept. On a
+// failure it resolves false and tries again at the next file.
 function notices() {
   return ready ??= (async () => {
-    const map = await manifest();
+    const {bytes, map} = await manifest();
     const cache = await caches.open(CACHE);
     const todo = [];
     for (const [url, entry] of map) if (NOTICE.includes(entry.kind) && !await cache.match(url)) todo.push([url, entry]);
@@ -102,18 +107,37 @@ function notices() {
       }
     };
     await Promise.all(Array.from({length: 6}, lane));
+    if (!failed && !await cache.match(MANIFEST)) {
+      await cache.put(MANIFEST, new Response(bytes, {headers: {'content-type': 'application/json'}}))
+        .catch(() => { failed = true; });
+    }
     if (failed) ready = null;
     return !failed;
   })().catch(() => { ready = null; return false; });
 }
 
+// Whether this cache holds the manifest, and so every notice and licence
+// file. When it does not, as after the cache was removed while this worker
+// lived, the remembered result is dropped and the notices are kept again.
+async function sealed(cache) {
+  for (let tries = 0; tries < 2; tries++) {
+    const was = notices();
+    if (await was && await cache.match(MANIFEST)) return true;
+    if (ready === was) ready = null;
+  }
+  return false;
+}
+
 // Keep one response's bytes if they match the manifest. Never throws.
+// The file goes into the same cache that was checked for the manifest.
 async function keep(url, response) {
   try {
     if (!await keeping()) return false;
-    const entry = (await manifest()).get(url);
-    if (!entry || !await notices()) return false;
-    await store(await caches.open(CACHE), url, entry, response);
+    const entry = (await manifest()).map.get(url);
+    if (!entry) return false;
+    const cache = await caches.open(CACHE);
+    if (!await sealed(cache)) return false;
+    await store(cache, url, entry, response);
     return true;
   } catch {
     // A full disk, a quota error or a changed file: the page still has its response.

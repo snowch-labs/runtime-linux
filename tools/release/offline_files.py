@@ -6,7 +6,8 @@ path, so adding or changing them never touches the reviewed snapshot.
 make.py calls add() after the sealed tree is copied and before the notices
 page is written, and manifest() last, over the final folder:
 
-- sw.js and frame.mjs, copied byte for byte;
+- sw.js, copied byte for byte, and frame.mjs, with the directions comment
+  of contract section 2, "Directions for third parties", put first;
 - frame.html, with the runtime name and version, a link to the notices
   page, and the source files, the offline archive, the release page and the
   reporting route as plain links beside the save control;
@@ -38,6 +39,10 @@ COPIED = ('sw.js', 'frame.mjs')
 FRAME = 'frame.html'
 MANIFEST = 'offline-manifest.json'
 NAMES = (*COPIED, FRAME, MANIFEST)
+# The modules a page or the frame loads to start the runtime. Each starts with
+# directions() (contract section 2, "Directions for third parties", decision
+# 29). tools/capture/stage.cjs puts them on runtime.mjs and loader.mjs.
+DIRECTED = ('runtime.mjs', 'loader.mjs', 'frame.mjs')
 PLACEHOLDERS = ('runtime', 'version', 'sources', 'archive', 'release', 'report')
 SETS = common.ROOT/'release'/'sets.json'
 SET_NAME = re.compile('[a-z][a-z0-9-]{0,31}')
@@ -72,13 +77,23 @@ def frame(template, s, v, built, policy_sources, archive_name):
     return out
 
 
+def directions(s, v):
+    """The comment that starts each module in DIRECTED: the notices page and the release page."""
+    return (f"// {s['runtime']} {v}\n"
+            f"// Notices and source: {common.base(s, v)}index.html\n"
+            f"// Release page: https://github.com/{s['repository']}/releases/tag/{common.tag(s, v)}\n")
+
+
 def add(folder, s, v, built, policy_sources, archive_name, here=HERE):
-    """Copy sw.js and frame.mjs into the version folder and write frame.html. Return name -> SHA-256."""
+    """Copy sw.js and frame.mjs into the version folder and write frame.html. Return name -> SHA-256.
+
+    frame.mjs gets the directions comment first."""
     folder = Path(folder)
     for name in NAMES:
         require(not (folder/name).exists(), 'The sealed tree already has ' + name)
     for name in COPIED:
-        (folder/name).write_bytes((here/name).read_bytes())
+        head = directions(s, v).encode() if name in DIRECTED else b''
+        (folder/name).write_bytes(head + (here/name).read_bytes())
     template = (here/FRAME).read_text()
     (folder/FRAME).write_text(frame(template, s, v, built, policy_sources, archive_name))
     return {n: common.sha256_file(folder/n) for n in (*COPIED, FRAME)}
@@ -199,4 +214,7 @@ def check(folder, inventory, s, addons=None):
     require(not outside, 'A notice or licence file is outside core: ' + ', '.join(outside[:5]))
     require(added <= set(listed) and not added & {MANIFEST, *NAMES, 'index.html'}, 'Unexpected file in an add-on set')
     require(all(n in pages for n in NAMES), 'The version folder lacks an offline file')
+    lacking = [n for n in DIRECTED if not (folder/n).read_bytes().startswith(directions(s, v).encode())]
+    require(not lacking, 'Section 2, "Directions for third parties": no directions comment first in '
+            + ', '.join(lacking))
     return len(listed)

@@ -29,9 +29,12 @@ The runtime's address comes from one setting, `release/site.json`.
   notices go under `licences/supplement/` and `notices/supplement/`: the
   GPL and LGPL texts, TinyCC's Debian copyright file, musl's COPYRIGHT,
   `GCC-RUNTIME-NOTICE.txt` and `GCC-exception-3.1.txt`. The offline
-  files from `offline/` come next (`offline_files.py`): `sw.js` and
-  `frame.mjs` copied, and `frame.html` with the version and the source
-  links filled in. `SHA256SUMS` in the folder is written again, then
+  files from `offline/` come next (`offline_files.py`): `sw.js` copied,
+  `frame.mjs` with the directions comment first, and `frame.html` with
+  the version and the source links filled in. The check fails if
+  `runtime.mjs`, `loader.mjs` or `frame.mjs` does not start with that
+  comment, which names the notices page and the release page (contract
+  section 2, "Directions for third parties"). `SHA256SUMS` in the folder is written again, then
   `offline-manifest.json` last, over the final folder. See
   [offline/README.md](../../offline/README.md).
 - `sources/`: every source file of the release.
@@ -117,19 +120,22 @@ The notes must keep both warnings.
 
 ## The reviewed capture
 
-The licensing review passed run 50736230891 of the capture workflow, on
-`main` at commit `bcbc813`. The release pull request pins it in
+For v0.2.0-rc.2 the licensing review passed run 50853992674 of the
+capture workflow, on `main` at commit `e925e38`, and the owner approved
+it on 2026-12-21. The release pull request pins it in
 `release/manifest.json`:
 
 ```json
-"expect": {"snapshot": {"run": 50736230891, "size": 25346888,
-  "sha256": "cdb26e5cfd5dd493db1356cf677db20abff4ddc31ff0ce392a872db0f5eeada5"}}
+"expect": {"snapshot": {"run": 50853992674, "size": 25778056,
+  "sha256": "3a0ae5d1ba0798b78e66736f746b9e915561ac652d80551560f41c4a3aaaac4e"}}
 ```
 
-Its `snapshot` artifact expires on 2027-03-20 at 05:37 UTC, so the
-release must start before 2027-03-19 at 23:34 UTC. After that, or after
+Its `snapshot` artifact expires on 2027-03-20 at 17:10 UTC, so the
+release must start before 2027-03-20 at 11:10 UTC. After that, or after
 any change under the capture paths, capture again and review the new
 snapshot.
+
+v0.2.0-rc.1 used run 50736230891, on `main` at commit `bcbc813`.
 
 The tests use a fake GitHub API and a local server. They cannot prove a
 real publication, attestation or Pages deploy.
