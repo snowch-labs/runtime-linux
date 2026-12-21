@@ -62,6 +62,41 @@ every notice and licence row among them (rule 8).
 - The frame waits up to 4 seconds for its worker to control it before it
   imports the runtime, so that a first visit's own requests are kept.
 
+## Sets
+
+The save can be split into sets (contract save rules 10 to 12).
+`release/sets.json` lists the c-dev disk blocks of each set, and
+`tools/release/offline_files.py` writes them into the manifest's `sets`.
+
+- `core` is every file in no other set: the machine, the base disk, the
+  snapshot, every notice and licence file, and the c-dev blocks that GCC,
+  binutils, make, nano and the C headers use. About 126 MB in
+  v0.2.0-rc.1. TinyCC is in the snapshot.
+- `gdb` (GDB and Python 3.11), `clang` (Clang and LLVM 14) and
+  `gcc-extras` (sanitizers, OpenMP, the static C library, gold, gcov,
+  lto-dump and gprofng) are add-ons. Each lists every block it needs
+  outside core, so a block shared by two add-ons is in both, and saved
+  once.
+- `other` holds the rest of the disk and the packs. A restore never reads
+  the packs; only a normal boot does.
+- `save({sets: []})` saves core. `save({sets: ['gdb']})` adds GDB to what
+  was saved before. `save({})` saves every file, as before.
+- `hello` reports `sets`: for each set, whether every file is there.
+  `usage` gives each set's files and bytes, and what is kept of it.
+- Offline, a command that needs a block of an unsaved add-on stops Linux.
+  The `crash` event and the `run` error name the add-on
+  (`detail.set`). So a course does not offer such a command offline until
+  the set is saved (save rule 12).
+- The binutils tools `ar`, `nm` and `ranlib` load the LLVM linker plugin
+  from `/usr/lib/bfd-plugins` unless the runtime hides it. Core does not
+  hold it. The runtime change that hides it is in the same version.
+
+`tools/release/sets_from_disk.py` makes `sets.json` from a released
+version folder, by hand. It needs `unsquashfs`, `readelf` and the Python
+packages PySquashfsImage 0.9.0 and lz4. The release build fails if the
+disk differs from the one `sets.json` was made from, if a block is in no
+set, or if an add-on repeats a core block.
+
 ## The save
 
 - It starts only on the learner's request: the frame's button, or a
@@ -179,4 +214,7 @@ CHROMIUM=$(command -v google-chrome) node offline/check.cjs OUT/site v0.2.0-rc.1
    kept files; then runs `gdb`, which needs files never kept, and checks
    the plain message and the `crash` event;
 4. saves through the button, resumes without a user action, refuses every
-   request, reloads, and starts and runs GCC from the saved copy.
+   request, reloads, and starts and runs GCC from the saved copy;
+5. when the manifest has sets, saves core alone in a new profile, builds
+   with GCC, TinyCC and make offline, checks that `gdb` names its set,
+   then saves the GDB set and runs GDB's Python offline.

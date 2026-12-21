@@ -63,6 +63,7 @@ These files are policy, not state:
 | `release/site.json` | The runtime's address: the one setting every tool builds Pages and release addresses from. |
 | `release/components.json` | Each component's served files, licences, notice files and source files, and the release's source files. |
 | `release/licences.json` | Each licence identifier and its text in the version folder. |
+| `release/sets.json` | The offline sets of the c-dev disk, by block: core and the add-ons. Made by `tools/release/sets_from_disk.py`, pinned to `c-dev.json`'s SHA-256. See [offline/README.md](offline/README.md#sets). |
 
 ## Checks
 

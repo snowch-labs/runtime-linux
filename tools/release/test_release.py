@@ -428,7 +428,7 @@ class Release(Temp):
         out = self.tmp/'out'
         report = make.make(tree, fx.build(self.tmp/'build'), base, fx.VERSION, commit,
                            fx.sha(fx.STATE), len(fx.STATE), out, fx.SITE, self.policy(),
-                           fx.sha(fx.RC4_INDEX), fx.supplement(self.tmp/'supp'))
+                           fx.sha(fx.RC4_INDEX), fx.supplement(self.tmp/'supp'), addons=fx.SETS)
         return out, report
 
     def test_make_writes_every_release_file(self):
@@ -470,9 +470,12 @@ class Release(Temp):
         self.assertEqual({r['path']: r['kind'] for r in manifest['files']},
                          {n: r['kind'] for n, r in pages.items() if n != offline_files.MANIFEST})
         self.assertIn('notice', {r['kind'] for r in manifest['files']})
+        # The sets: core is every file in no add-on; packs go with other.
+        self.assertEqual(manifest['sets'], {'core': {'title': 'Core'}, 'gdb': {'title': 'GDB', 'files': ['c-dev/1.bin']},
+                                            'other': {'title': 'Other', 'files': ['c-dev/2.bin', 'packs/p.gz']}})
         # SHA256SUMS was written before the manifest, so only the manifest lists both.
         self.assertNotIn(offline_files.MANIFEST, common.read_sums((folder/'SHA256SUMS').read_text()))
-        self.assertEqual(offline_files.check(folder, data, fx.SITE), len(pages) - 1)
+        self.assertEqual(offline_files.check(folder, data, fx.SITE, fx.SETS), len(pages) - 1)
         # The frame shows the version, links the notices page, and offers the source files and archive.
         page = (folder/offline_files.FRAME).read_text()
         self.assertIn('runtime-linux v0.2.0-rc.1', page)
@@ -499,6 +502,25 @@ class Release(Temp):
         data = common.read_json(out/'release'/'inventory.json')
         path = folder/offline_files.MANIFEST
         good = json.loads(path.read_bytes())
+        for change in ('set', 'no-sets'):
+            m = json.loads(json.dumps(good))
+            if change == 'set':
+                m['sets']['gdb']['files'].append('LICENSE')
+            else:
+                del m['sets']
+            path.write_text(json.dumps(m))
+            with self.assertRaisesRegex(ValueError, 'sets of sets.json|Unexpected offline-manifest'):
+                offline_files.check(folder, data, fx.SITE, fx.SETS)
+
+        def policy(**change):
+            return {**fx.SETS, 'sets': {**fx.SETS['sets'], **change}}
+        for bad, message in ((policy(gdb={'title': 'GDB', 'blocks': '0-1'}), 'repeats a core block'),
+                             (policy(other={'title': 'Other', 'blocks': '1'}), 'in no set'),
+                             (policy(other={'title': 'Other', 'blocks': '2,9'}), 'the disk lacks'),
+                             ({**fx.SETS, 'profile': {'path': 'c-dev.json', 'sha256': '0' * 64}}, 'differs'),
+                             ({**fx.SETS, 'blocks': 5}, 'block count')):
+            with self.assertRaisesRegex(ValueError, message):
+                offline_files.sets(folder, bad)
         for change in ('drop-licence', 'drop-notice', 'size', 'kind'):
             m = json.loads(json.dumps(good))
             if change == 'drop-licence':
@@ -511,14 +533,28 @@ class Release(Temp):
                 m['files'][0]['size'] += 1
             path.write_text(json.dumps(m))
             with self.assertRaisesRegex(ValueError, 'differs from the inventory'):
-                offline_files.check(folder, data, fx.SITE)
+                offline_files.check(folder, data, fx.SITE, fx.SETS)
         path.write_text(json.dumps(good))
-        offline_files.check(folder, data, fx.SITE)
+        offline_files.check(folder, data, fx.SITE, fx.SETS)
+
+    def test_the_committed_sets_cover_the_disk(self):
+        p = offline_files.read_sets()
+        blocks = {n: offline_files.expand(spec['blocks']) for n, spec in p['sets'].items()}
+        self.assertEqual(set().union(*blocks.values()), set(range(p['blocks'])))
+        for name, b in blocks.items():
+            if name != 'core':
+                self.assertFalse(b & blocks['core'], name)
+        self.assertEqual(list(p['sets']), ['core', 'gdb', 'clang', 'gcc-extras', 'other'])
+        self.assertEqual(offline_files.expand('0-2,5'), {0, 1, 2, 5})
+        for bad in ('', '2-1', '01', '1,,2', 'a'):
+            with self.assertRaises(ValueError):
+                offline_files.expand(bad)
 
     def test_offline_files_are_outside_every_capture_path(self):
         names = [n for n in common.tree_files(offline_files.HERE)]
         self.assertLessEqual(set(offline_files.NAMES) - {offline_files.MANIFEST}, set(names))
-        for name in ['offline/' + n for n in names] + ['tools/release/offline_files.py', 'release/reasons.json']:
+        for name in ['offline/' + n for n in names] + ['tools/release/offline_files.py', 'release/reasons.json',
+                                                      'release/sets.json', 'tools/release/sets_from_disk.py']:
             self.assertFalse(pipeline.affects(name), name)
 
     def test_make_refuses_another_snapshot(self):

@@ -10,7 +10,11 @@
 //    files; a command that needs a file not kept stops Linux with a plain
 //    message and a crash event;
 // 4. the full save through the frame's button, a resume, and a start and a
-//    GCC build from the saved copy with every request refused.
+//    GCC build from the saved copy with every request refused;
+// 5. in a new browser profile, a save of the core set alone: offline it
+//    builds with GCC and TinyCC, and gdb stops Linux with a message that
+//    names its set; after a save of that set, gdb and its Python work
+//    offline.
 //
 // Usage: node offline/check.cjs SITE VERSION
 //   SITE     the site/ folder make.py wrote, holding runtime-linux/<version>/
@@ -103,7 +107,9 @@ const tinycc = (t) => ['run', {script: 'cat > /tmp/t.c && ' + t.command + ' -o /
 async function settled(page) {
   let last = -1;
   for (let i = 0; i < 60; i++) {
-    const usage = (await page.evaluate(talk, [['usage', {}]])).usage.result;
+    const reply = (await page.evaluate(talk, [["usage", {}]])).usage;
+    if (!reply.ok) throw Error(JSON.stringify(reply));
+    const usage = reply.result;
     if (usage.kept.files === last) return usage;
     last = usage.kept.files;
     await page.waitForTimeout(1000);
@@ -221,6 +227,48 @@ async function main([site, version]) {
     ok(report.saved.gcc);
     assert.equal(report.saved.gcc.result.out, 'sum 55\n');
     report.saved = {start: report.saved.start.result.restored, gcc: report.saved.gcc.result.out};
+
+    // 5. Core alone, then the GDB set.
+    if (manifest.sets) {
+      state.online = true;
+      const fresh = await (await browser.newContext()).newPage();
+      await fresh.goto(base + 'frame.html');
+      await fresh.evaluate(() => navigator.serviceWorker.ready);
+      const core = await fresh.evaluate(talk, [['save', {sets: []}], ['hello', {}], ['usage', {}]]);
+      ok(core.save);
+      assert.equal(core.save.result.complete, true);
+      assert.equal(core.hello.result.saved, 'complete');
+      assert.equal(core.hello.result.sets.core, true);
+      assert.equal(core.hello.result.sets.gdb, false);
+      report.core = {files: core.save.result.files, sets: Object.fromEntries(Object.entries(core.usage.result.sets)
+        .map(([name, set]) => [name, {files: set.files, bytes: set.bytes}]))};
+      state.online = false;
+      await fresh.reload();
+      const off = await fresh.evaluate(talk, [['start', {}], gcc, tinycc(hello.tinycc),
+        ['run', {script: 'make --version | head -1'}, 'make'], ['run', {script: 'gdb --version'}, 'gdb']]);
+      ok(off.start);
+      ok(off.gcc);
+      ok(off.tinycc);
+      ok(off.make);
+      assert.equal(off.gdb.code, 'offline-missing', JSON.stringify(off.gdb));
+      assert.equal(off.gdb.detail.set, 'gdb');
+      assert.equal(off.events[0]?.detail?.set, 'gdb');
+      report.core.gdb = off.gdb.error;
+      state.online = true;
+      await fresh.reload();
+      const add = await fresh.evaluate(talk, [['save', {sets: ['gdb']}]]);
+      ok(add.save);
+      assert.equal(add.save.result.complete, true);
+      state.online = false;
+      await fresh.reload();
+      const debug = await fresh.evaluate(talk, [['hello', {}], ['start', {}],
+        ['run', {script: "gdb -batch -ex 'python print(2+2)'"}, 'gdb']]);
+      ok(debug.start);
+      ok(debug.gdb);
+      assert.equal(debug.gdb.result.out.trim(), '4');
+      assert.equal(debug.hello.result.sets.gdb, true);
+      report.core.added = {fetched: add.save.result.fetched, gdb: debug.gdb.result.out.trim()};
+    }
   } finally {
     await browser.close();
     server.close();

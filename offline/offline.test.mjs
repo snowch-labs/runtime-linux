@@ -43,9 +43,9 @@ class FakeCaches {
 
 // A site that serves FILES under BASE, the manifest and status.json, and
 // records every request. answers: path -> list of statuses to give first.
-function site({files = FILES, status = {versions: {[VERSION]: {state: 'hosted'}}}, answers = {}} = {}) {
+function site({files = FILES, status = {versions: {[VERSION]: {state: 'hosted'}}}, answers = {}, sets} = {}) {
   const log = [];
-  const manifest = bytes(manifestOf(files));
+  const manifest = bytes({...manifestOf(files), ...(sets ? {sets} : {})});
   const fetcher = async (url, init = {}) => {
     log.push({url, header: init.headers?.[frame.SAVE_HEADER], cache: init.cache});
     const path = url.startsWith(BASE) ? url.slice(BASE.length) : url;
@@ -112,7 +112,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   const {caches, env: e, s} = env();
   const commands = frame.commands(e);
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-linux', version: VERSION, base: BASE, saved: 'none',
-    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc});
+    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc, sets: {}});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);
@@ -402,8 +402,11 @@ test('the worker keeps nothing more until every notice is kept, and says which f
 test('usage reports what is kept, the totals and other versions', async () => {
   const t = env();
   const commands = frame.commands(t.env);
-  assert.deepEqual(await commands.usage(), {version: VERSION, saved: 'none', kept: {files: 0, bytes: 0},
-    total: {files: COUNT, bytes: TOTAL}, keep: true, others: []});
+  const first = await commands.usage();
+  assert.deepEqual({...first, sets: undefined}, {version: VERSION, saved: 'none', kept: {files: 0, bytes: 0},
+    total: {files: COUNT, bytes: TOTAL}, keep: true, sets: undefined, chosen: null, others: []});
+  assert.deepEqual(first.sets.core, {title: 'Everything', files: COUNT, bytes: TOTAL, kept: {files: 0, bytes: 0},
+    saved: false});
   // Files kept from a visit: kept, but not saved.
   const w = worker({caches: t.caches});
   await w.request(BASE + 'runtime.mjs');
@@ -532,4 +535,47 @@ test('kept files of a version withdrawn for a rights reason do not start, as a s
   const warned = {versions: {[VERSION]: {state: 'suspended', reason: 'Source check failed.'}}};
   const started = await frame.commands({...t.env, fetcher: site({status: warned}).fetcher}).start();
   assert.deepEqual([started.status.warn, started.status.notice], [true, 'Source check failed.']);
+});
+
+test('a save can hold core alone, then add an add-on set', async () => {
+  const files = {...FILES, 'c-dev/0.bin': 'core block', 'c-dev/1.bin': 'gdb block', 'c-dev/2.bin': 'other block'};
+  const sets = {core: {title: 'Core'}, gdb: {title: 'GDB and Python 3.11', files: ['c-dev/1.bin']},
+    other: {title: 'Other', files: ['c-dev/2.bin']}};
+  const t = env({site: site({files, sets})});
+  const commands = frame.commands(t.env);
+  await assert.rejects(commands.save({sets: ['nope']}), {code: 'bad-request'});
+  const core = await commands.save({sets: []});
+  assert.deepEqual([core.complete, core.files, core.sets], [true, Object.keys(files).length - 2, []]);
+  const hello = await commands.hello();
+  assert.deepEqual([hello.saved, hello.sets], ['complete', {core: true, gdb: false, other: false}]);
+  const usage = await commands.usage();
+  assert.deepEqual(usage.sets.gdb, {title: 'GDB and Python 3.11', files: 1, bytes: 9, kept: {files: 0, bytes: 0},
+    saved: false});
+  assert.deepEqual(usage.chosen, []);
+  const gdb = await commands.save({sets: ['gdb']});
+  assert.deepEqual([gdb.fetched, gdb.reused, gdb.sets], [1, Object.keys(files).length - 2, ['gdb']]);
+  assert.deepEqual((await commands.hello()).sets, {core: true, gdb: true, other: false});
+  const resumed = await frame.commands({...t.env, activated: () => false}).save({resume: true});
+  assert.deepEqual([resumed.resumed, resumed.sets, resumed.fetched], [true, ['gdb'], 0]);
+  await assert.rejects(frame.commands({...t.env, activated: () => false}).save({sets: ['other'], resume: true}),
+    {code: 'needs-user-action'}, 'a resume never adds a set');
+  const checked = await commands.verify();
+  assert.deepEqual([checked.complete, checked.files], [true, Object.keys(files).length - 1]);
+  // A missing file of an add-on names the add-on.
+  const where = (path) => frame.setOf({files: [], sets}, path);
+  const report = frame.crashed(TypeError('Failed to fetch'), ['c-dev/1.bin'], false, where);
+  assert.equal(report.detail.set, 'gdb');
+  assert.match(report.error, /This needs the add-on "GDB and Python 3.11". It is not saved on this device/);
+  assert.equal(frame.crashed(TypeError('x'), ['c-dev/0.bin'], false, where).detail.set, undefined);
+});
+
+test('the manifest\'s sets are checked', () => {
+  const good = manifestOf(FILES);
+  const ok = {...good, sets: {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['loader.mjs']}}};
+  assert.ok(frame.readManifest(bytes(ok), VERSION));
+  // The release writes keys sorted, so core need not come first.
+  assert.ok(frame.readManifest(bytes({...good, sets: {a: {title: 'A', files: []}, core: {title: 'Core'}}}), VERSION));
+  for (const sets of [{gdb: {title: 'GDB', files: []}}, {core: {title: 'Core', files: []}},
+    {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['nope']}}, {core: {title: 'Core'}, Bad: {title: 'x', files: []}}])
+    assert.throws(() => frame.readManifest(bytes({...good, sets}), VERSION), /Unexpected offline manifest sets/);
 });

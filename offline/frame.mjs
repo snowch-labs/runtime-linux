@@ -46,8 +46,11 @@ export async function matches(entry, buffer) {
 }
 
 // The manifest's bytes: {runtime, version, files: [{path, size, sha256,
-// kind}]}. kind is the inventory's: runtime, notice or licence. The worker
-// keeps every notice and licence row before any other file.
+// kind}], sets: {core: {title}, name: {title, files: [path]}}}. kind is the
+// inventory's: runtime, notice or licence. The worker keeps every notice and
+// licence row before any other file. sets are the parts a learner can save
+// (save rule 10): core is every file in no add-on; each add-on lists its
+// files.
 export function readManifest(bytes, version) {
   const m = JSON.parse(new TextDecoder().decode(bytes));
   if (!m || m.version !== version || !Array.isArray(m.files) || !m.files.length) throw Error('Unexpected offline manifest');
@@ -57,6 +60,13 @@ export function readManifest(bytes, version) {
         !Number.isSafeInteger(f.size) || f.size < 0 || !DIGEST.test(f.sha256) || !KINDS.includes(f.kind))
       throw Error('Unexpected offline manifest row');
     seen.add(f.path);
+  }
+  if (m.sets !== undefined) {
+    const names = m.sets && typeof m.sets === 'object' ? Object.keys(m.sets) : [];
+    if (!names.includes('core') || m.sets.core.files !== undefined || !names.every((n) => /^[a-z][a-z0-9-]{0,31}$/.test(n) &&
+        typeof m.sets[n]?.title === 'string' && (n === 'core' || (Array.isArray(m.sets[n].files) &&
+        m.sets[n].files.every((p) => seen.has(p))))))
+      throw Error('Unexpected offline manifest sets');
   }
   return m;
 }
@@ -191,6 +201,41 @@ export async function damagedModules(base, manifest, cache) {
   return bad;
 }
 
+// The add-on sets of a manifest: [name, {title, files}], core left out.
+const addons = (manifest) => Object.entries(manifest.sets ?? {}).filter(([name]) => name !== 'core');
+
+// The rows a save of these sets holds: core, which is every file in no
+// add-on, and the named add-ons. names: 'all', or a list of add-on names.
+export function chosen(manifest, names) {
+  if (names === 'all' || !manifest.sets) return manifest.files;
+  const listed = new Set(addons(manifest).flatMap(([, set]) => set.files));
+  const want = new Set(addons(manifest).filter(([name]) => names.includes(name)).flatMap(([, set]) => set.files));
+  return manifest.files.filter((f) => !listed.has(f.path) || want.has(f.path));
+}
+
+// Each set's size, and what the cache holds of it: {name: {title, files,
+// bytes, kept: {files, bytes}, saved}}. saved: every file of the set is there.
+export async function setsHeld(base, manifest, cache) {
+  const have = new Set(cache ? (await cache.keys()).map((r) => r.url) : []);
+  const rows = new Map(manifest.files.map((f) => [f.path, f]));
+  const sets = manifest.sets ?? {core: {title: 'Everything'}};
+  const out = {};
+  for (const [name, set] of Object.entries(sets)) {
+    const files = name === 'core' ? chosen(manifest, []) : set.files.map((p) => rows.get(p));
+    const kept = files.filter((f) => have.has(new URL(f.path, base).href));
+    const sum = (list) => list.reduce((n, f) => n + f.size, 0);
+    out[name] = {title: set.title, files: files.length, bytes: sum(files),
+      kept: {files: kept.length, bytes: sum(kept)}, saved: kept.length === files.length};
+  }
+  return out;
+}
+
+// The add-on that holds a path, for a plain message: the first that lists it.
+export function setOf(manifest, path) {
+  const hit = addons(manifest).find(([, set]) => set.files.includes(path));
+  return hit ? {set: hit[0], title: hit[1].title} : null;
+}
+
 // How much of the manifest a cache holds, by the manifest's sizes.
 export async function held(base, manifest, cache) {
   const have = new Set((await cache.keys()).map((r) => r.url));
@@ -209,8 +254,15 @@ export const totals = (manifest) => ({files: manifest.files.length,
 
 // Plain words for a runtime that stopped by itself after it started.
 // missing: the files the worker could not get, because the network failed.
-export function crashed(error, missing = [], online = true) {
+export function crashed(error, missing = [], online = true, where = () => null) {
   const cause = String(error?.message || error);
+  const set = missing.map(where).find(Boolean);
+  if (set) {
+    return {code: 'offline-missing', detail: {missing: missing.slice(0, 20), set: set.set, cause},
+      error: 'Linux stopped. This needs the add-on "' + set.title + '". It is not saved on this device, and the ' +
+        'network could not be reached. Connect to the internet, or save that add-on for offline use while you are ' +
+        'online. Then start Linux again.'};
+  }
   if (missing.length || !online) {
     const which = missing.length ? ' (' + missing.slice(0, 3).join(', ') + ')' : '';
     return {code: 'offline-missing', detail: {missing: missing.slice(0, 20), cause},
@@ -248,14 +300,27 @@ export function commands(env) {
   // file is present, then complete. kept: what this version's cache holds,
   // from visits and saves alike. A copy kept from visits is never "saved".
   async function state() {
-    if (!await exists()) return {saved: 'none', kept: {files: 0, bytes: 0}};
+    if (!await exists()) return {saved: 'none', kept: {files: 0, bytes: 0}, chosen: null};
     const cache = await open();
     const manifest = await savedManifest(base, version, cache);
-    if (!manifest) return {saved: 'none', kept: {files: 0, bytes: 0}, cache};
+    if (!manifest) return {saved: 'none', kept: {files: 0, bytes: 0}, cache, chosen: null};
     const kept = await held(base, manifest, cache);
-    const asked = Boolean(await cache.match(consentKey(base)));
-    const saved = !asked ? 'none' : kept.files === manifest.files.length ? 'complete' : 'partial';
-    return {saved, kept, manifest, cache};
+    const consent = await cache.match(consentKey(base));
+    if (!consent) return {saved: 'none', kept, manifest, cache, chosen: null};
+    const sets = (await consent.json().catch(() => ({}))).sets ?? 'all';
+    const want = chosen(manifest, sets);
+    const done = (await held(base, {files: want}, cache)).files === want.length;
+    return {saved: done ? 'complete' : 'partial', kept, manifest, cache, chosen: sets};
+  }
+  // The sets a save asks for: every file when none are named, else core
+  // and the named add-ons, joined with those asked for before.
+  function merge(before, names, manifest) {
+    if (names === undefined) return 'all';
+    const known = addons(manifest).map(([name]) => name);
+    if (!Array.isArray(names) || !names.every((n) => known.includes(n)))
+      throw new Refused('bad-request', 'sets must name add-ons of this version: ' + known.join(', ') + '.');
+    if (before === 'all') return 'all';
+    return [...new Set([...(before ?? []), ...names])];
   }
   // Another version of this runtime on this site: its folder and cache name.
   function other(v) {
@@ -274,14 +339,18 @@ export function commands(env) {
     owner.abort();
     guest.close().catch(() => {});
     await env.settle?.();
-    const report = crashed(error, env.missing?.() ?? [], env.online?.() ?? true);
+    const {manifest} = await state().catch(() => ({}));
+    const where = (path) => manifest ? setOf(manifest, path) : null;
+    const report = crashed(error, env.missing?.() ?? [], env.online?.() ?? true, where);
     reject(new Refused(report.code, report.error, report.detail));
     env.emit?.({event: 'crash', ...report});
   }
   return {
     async hello() {
-      const {saved, kept} = await state();
-      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc};
+      const {saved, kept, manifest, cache} = await state();
+      const sets = manifest ? Object.fromEntries(Object.entries(await setsHeld(base, manifest, cache))
+        .map(([name, set]) => [name, set.saved])) : {};
+      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets};
     },
     async status() {
       const read = await readStatus(base, version, env.fetcher);
@@ -293,13 +362,15 @@ export function commands(env) {
     // What is kept for this version, the manifest's totals, and the other
     // versions of runtimes on this site with what each holds.
     async usage() {
-      const {saved, kept, manifest} = await state();
-      let total = manifest ? totals(manifest) : null;
-      if (!total) {
+      const {saved, kept, manifest: own, cache, chosen: asked} = await state();
+      let manifest = own;
+      if (!manifest) {
         const read = await env.fetcher(new URL(MANIFEST, base).href, {cache: 'no-store', headers: {[SAVE_HEADER]: '1'}})
           .catch(() => null);
-        if (read?.ok) total = totals(readManifest(await read.arrayBuffer(), version));
+        if (read?.ok) manifest = readManifest(await read.arrayBuffer(), version);
       }
+      const total = manifest ? totals(manifest) : null;
+      const sets = manifest ? await setsHeld(base, manifest, cache) : null;
       const others = [];
       for (const cache of await env.caches.keys()) {
         if (!cache.startsWith('runtime ') || cache === name || cache === SETTINGS) continue;
@@ -310,14 +381,16 @@ export function commands(env) {
         const row = theirs ? await held(folder, theirs, opened) : {files: (await opened.keys()).length, bytes: null};
         others.push({version: v, base: folder, ...row});
       }
-      return {version, saved, kept, total, keep: await keeping(), others};
+      return {version, saved, kept, total, keep: await keeping(), sets, chosen: asked, others};
     },
     // Save, update to this version, or repair. Only on the learner's
-    // request, and never for a version the site does not host. resume: true
+    // request, and never for a version the site does not host. sets: the
+    // add-ons to save with core; every file when left out. resume: true
     // carries on a save the learner asked for earlier, without a new request.
-    async save({resume = false} = {}, progress, user = false) {
+    async save({sets: names, resume = false} = {}, progress, user = false) {
       const asked = user || env.activated();
-      if (!asked && !(resume && (await state()).saved !== 'none')) throw new Refused('needs-user-action',
+      const before = await state();
+      if (!asked && !(resume && names === undefined && before.saved !== 'none')) throw new Refused('needs-user-action',
         'Saving needs the learner to ask for it: call save from a click, or use the button in the frame.');
       const status = await readStatus(base, version, env.fetcher);
       if (status.entry?.state !== 'hosted' || status.entry.withdrawn)
@@ -326,15 +399,20 @@ export function commands(env) {
       const response = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher});
       const manifestBytes = await response.arrayBuffer();
       const manifest = readManifest(manifestBytes, version);
+      const sets = asked ? merge(before.chosen, names, manifest) : before.chosen;
       const cache = await open();
-      await cache.put(consentKey(base), new Response('{}', {headers: {'content-type': 'application/json'}}));
-      const result = await save({base, manifestBytes, manifest, cache, fetcher: env.fetcher, progress});
-      return {...result, persisted, resumed: !asked};
+      await cache.put(consentKey(base), new Response(JSON.stringify({sets}), {headers: {'content-type': 'application/json'}}));
+      const result = await save({base, manifestBytes, manifest: {...manifest, files: chosen(manifest, sets)}, cache,
+        fetcher: env.fetcher, progress});
+      return {...result, persisted, resumed: !asked, sets};
     },
+    // Check every file of the saved sets, or, with no save, every kept file.
     async verify() {
-      const {saved, manifest} = await state();
+      const {saved, manifest, cache, chosen: sets} = await state();
       if (!manifest) return {saved: 'none'};
-      return {saved, ...await verify(base, manifest, await open())};
+      const have = new Set((await cache.keys()).map((r) => r.url));
+      const files = sets ? chosen(manifest, sets) : manifest.files.filter((f) => have.has(new URL(f.path, base).href));
+      return {saved, ...await verify(base, {files}, cache)};
     },
     // Remove this version's files, or another version's ({version}), on the
     // learner's request. The keep setting stays as it is.

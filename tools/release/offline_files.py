@@ -13,7 +13,11 @@ page is written, and manifest() last, over the final folder:
 - offline-manifest.json: path, size, SHA-256 and inventory kind of every
   file in the folder except itself. The kind lets the worker find the
   notice and licence rows, which it keeps before any other file (contract
-  section 3, save rule 9). It cannot read inventory.json.
+  section 3, save rule 9). It cannot read inventory.json. And `sets`, the
+  parts a learner can save on their own, from release/sets.json (save rule
+  10): core first, then add-ons such as GDB. An add-on lists its files.
+  core is every file in no add-on, so every notice and licence row is in
+  core, and every saved set travels with them.
 
 The folder's SHA256SUMS is written before the manifest, so it lists every
 file except itself and the manifest. The manifest lists SHA256SUMS. The
@@ -24,6 +28,7 @@ import hashlib
 import html
 import json
 from pathlib import Path
+import re
 
 import common
 from common import require
@@ -34,6 +39,11 @@ FRAME = 'frame.html'
 MANIFEST = 'offline-manifest.json'
 NAMES = (*COPIED, FRAME, MANIFEST)
 PLACEHOLDERS = ('runtime', 'version', 'sources', 'archive', 'release', 'report')
+SETS = common.ROOT/'release'/'sets.json'
+SET_NAME = re.compile('[a-z][a-z0-9-]{0,31}')
+RANGES = re.compile(r'(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?(?:,(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?)*')
+PACKS = 'packs/'
+
 
 
 def e(text):
@@ -81,25 +91,84 @@ def rows(folder, kinds):
             for n in names]
 
 
-def manifest(folder, s, v, kinds):
+def expand(text):
+    """'0-2,5' -> {0, 1, 2, 5}."""
+    require(isinstance(text, str) and RANGES.fullmatch(text), 'Unexpected block list')
+    out = set()
+    for part in text.split(','):
+        a, _, z = part.partition('-')
+        require(int(z or a) >= int(a), 'Unexpected block range ' + part)
+        out |= set(range(int(a), int(z or a) + 1))
+    return out
+
+
+def read_sets(path=SETS):
+    """release/sets.json, checked for shape."""
+    p = common.read_json(path)
+    require(isinstance(p, dict) and set(p) == {'about', 'disk', 'profile', 'blocks', 'sets'}, 'Unexpected sets.json')
+    require(p['disk'] == 'c-dev' and isinstance(p['profile'], dict) and set(p['profile']) == {'path', 'sha256'}
+            and p['profile']['path'] == 'c-dev.json' and common.DIGEST.fullmatch(p['profile']['sha256']),
+            'Unexpected sets.json disk')
+    require(type(p['blocks']) is int and p['blocks'] > 0, 'Unexpected sets.json block count')
+    names = list(p['sets'])
+    require(names[:1] == ['core'] and 'other' in names and all(SET_NAME.fullmatch(n) for n in names),
+            'sets.json must start with core and have other')
+    for n, spec in p['sets'].items():
+        require(isinstance(spec, dict) and set(spec) == {'title', 'blocks'} and isinstance(spec['title'], str)
+                and spec['title'], 'Unexpected set ' + n)
+    return p
+
+
+def sets(folder, policy):
+    """The manifest's sets: {name: {title}} for core, {name: {title, files}} for the others."""
+    folder = Path(folder)
+    profile = folder/policy['profile']['path']
+    require(profile.is_file() and common.sha256_file(profile) == policy['profile']['sha256'],
+            'The disk differs from the one release/sets.json was made from')
+    parts = json.loads(profile.read_bytes())[policy['disk']]['parts']
+    require(len(parts) == policy['blocks'], 'sets.json has the wrong block count')
+    blocks = {n: expand(spec['blocks']) for n, spec in policy['sets'].items()}
+    every = set(range(len(parts)))
+    require(all(b <= every for b in blocks.values()), 'sets.json names a block the disk lacks')
+    require(set().union(*blocks.values()) == every, 'A block is in no set')
+    require(not any(blocks[n] & blocks['core'] for n in blocks if n != 'core'), 'An add-on repeats a core block')
+    out = {}
+    for n, spec in policy['sets'].items():
+        out[n] = {'title': spec['title']}
+        if n == 'core':
+            continue
+        files = [f"{policy['disk']}/{i}.bin" for i in sorted(blocks[n])]
+        if n == 'other':
+            files += [f for f in common.tree_files(folder) if f.startswith(PACKS)]
+        require(all((folder/f).is_file() for f in files), 'A file of set ' + n + ' is missing')
+        out[n]['files'] = files
+    return out
+
+
+def manifest(folder, s, v, kinds, addons=None):
     """Write offline-manifest.json over the final folder. Return its SHA-256.
 
-    kinds: name -> inventory kind, as inventory.components() gives it."""
+    kinds: name -> inventory kind, as inventory.components() gives it. addons: sets.json, read from
+    release/ when None."""
     folder = Path(folder)
     require(not (folder/MANIFEST).exists(), MANIFEST + ' exists')
-    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder, kinds)))
+    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder, kinds),
+                             sets=sets(folder, addons or read_sets())))
     (folder/MANIFEST).write_bytes(data)
     return hashlib.sha256(data).hexdigest()
 
 
-def check(folder, inventory, s):
-    """Rule 8 and the manifest's rows: every Pages row but its own, every notice and licence row among them."""
+def check(folder, inventory, s, addons=None):
+    """Rule 8 and the manifest's rows: every Pages row but its own, every notice and licence row among them.
+
+    Also the sets: exactly sets() of the folder, with every notice and licence row in core."""
     folder = Path(folder)
     v = inventory['version']
     prefix = common.pages_prefix(s, v)
     data = json.loads((folder/MANIFEST).read_bytes())
-    require(set(data) == {'runtime', 'version', 'files'} and data['runtime'] == s['runtime'] and data['version'] == v,
-            'Unexpected ' + MANIFEST)
+    require(set(data) == {'runtime', 'version', 'files', 'sets'} and data['runtime'] == s['runtime']
+            and data['version'] == v, 'Unexpected ' + MANIFEST)
+    require(data['sets'] == sets(folder, addons or read_sets()), MANIFEST + ' does not hold the sets of sets.json')
     listed = {r['path']: (r['size'], r['sha256'], r['kind']) for r in data['files']}
     require(len(listed) == len(data['files']), 'Repeated row in ' + MANIFEST)
     pages = {r['path'][len(prefix):]: r for r in inventory['files'] if 'path' in r}
@@ -108,5 +177,9 @@ def check(folder, inventory, s):
     require(listed == want, MANIFEST + ' differs from the inventory\'s Pages rows')
     missing = [n for n, r in pages.items() if r['kind'] in ('notice', 'licence') and n not in listed]
     require(not missing, 'Rule 8: ' + MANIFEST + ' lacks notice or licence files: ' + ', '.join(missing[:5]))
+    added = {f for spec in data['sets'].values() for f in spec.get('files', [])}
+    outside = [n for n, r in pages.items() if r['kind'] in ('notice', 'licence') and n in added]
+    require(not outside, 'A notice or licence file is outside core: ' + ', '.join(outside[:5]))
+    require(added <= set(listed) and not added & {MANIFEST, *NAMES, 'index.html'}, 'Unexpected file in an add-on set')
     require(all(n in pages for n in NAMES), 'The version folder lacks an offline file')
     return len(listed)
