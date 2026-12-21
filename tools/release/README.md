@@ -26,12 +26,17 @@ The runtime's address comes from one setting, `release/site.json`.
 
 - `site/<folder><version>/`: the version folder for Pages. The notices
   page replaces the RC.4 `index.html`. The supplement's licence texts and
-  notices go under `licences/supplement/` and `notices/supplement/`.
-  `SHA256SUMS` in the folder is written again.
+  notices go under `licences/supplement/` and `notices/supplement/`: the
+  GPL and LGPL texts, TinyCC's Debian copyright file, musl's COPYRIGHT,
+  `GCC-RUNTIME-NOTICE.txt` and `GCC-exception-3.1.txt`. `SHA256SUMS` in
+  the folder is written again.
 - `sources/`: every source file of the release.
   - `complete-corresponding-source.tar.gz`, the base source, unchanged.
-  - `supplement-source.tar`: the pinned TinyCC and musl inputs, the
-    licence and copyright texts from the build, and the supplement
+  - `supplement-source.tar`: made by `tools/supplement/source.py`, the
+    same code and bytes as the capture run's `supplement-source`
+    artifact, checked against `tools/supplement/source.sha256`. It holds
+    the pinned TinyCC and musl inputs, the licence and copyright texts,
+    the GCC start-up code notice and exception text, and the supplement
     scripts. No course files.
   - `supplement-README.md`: the supplement's build and relinking steps.
   - `runtime-linux-source.tar.gz`: this repository at the release commit.

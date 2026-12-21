@@ -53,7 +53,6 @@ BUILD = {
     'tools/licences/LGPL-2': b'lgpl2', 'tools/licences/LGPL-2.1': b'lgpl21',
     'tools/src/debian/copyright': b'tcc copyright', 'tools/musl-1.2.3/COPYRIGHT': b'musl copyright',
 }
-SCRIPTS = ('README.md', 'BUILD-LICENSE.txt', 'build.sh', 'rebuild.sh', 'repack.py', 'session.c', 'copies.txt')
 
 
 def sha(data):
@@ -68,9 +67,11 @@ def write(root, files):
 
 
 def supplement(root):
-    """A folder like tools/supplement, with pins for BUILD."""
+    """A folder like tools/supplement, with pins for BUILD, and the pin of the tar it makes from BUILD."""
+    import sources
+    import tempfile
     root = Path(root)
-    write(root, {name: f'{name} text\n'.encode() for name in SCRIPTS})
+    write(root, {name: f'{name} text\n'.encode() for name in sources.SOURCE.SCRIPTS + sources.SOURCE.NOTICES})
     (root/'README.md').write_text('# Supplement\n\nBuild and relink.\n')
     (root/'inputs.sha256').write_text('')
     repacked = ''.join(f'{sha(BUILD[k])}  {k.split("/")[-1]}\n' for k in
@@ -80,6 +81,9 @@ def supplement(root):
                       ('licences/GPL-2', 'licences/LGPL-2', 'licences/LGPL-2.1', 'src/debian/copyright',
                        'musl-1.2.3/COPYRIGHT'))
     (root/'outputs.sha256').write_text(outputs)
+    with tempfile.TemporaryDirectory() as tmp:
+        data = sources.SOURCE.tar_bytes(sources.SOURCE.members(build(Path(tmp)/'build'), root))
+    (root/'source.sha256').write_text(f'{sha(data)}  {sources.SOURCE.TAR}\n')
     return root
 
 

@@ -100,6 +100,36 @@ class RealPolicy(unittest.TestCase):
         self.assertEqual(p['sources']['complete-corresponding-source.tar.gz']['carried']['sha256'],
                          'ad14eda8be42ba91b8c35626e9b8aba6dd160884ef2262201fd6e680023a7613')
 
+    def test_supplement_rows(self):
+        p, texts = inv.policy()
+        names = (HERE/'testdata'/'tree-names.txt').read_text().split()
+        names = sorted(set(names) | set(sources.IN_TREE.values()) | {'index.html'}, key=common.by_parts)
+        rows = {c['name']: c for c in inv.components(p, texts, names)[0]}
+        self.assertNotIn('compiler-channel.mjs', names)
+        for name in ('supplement', 'tinycc-library', 'session-helper'):
+            row = rows[name]
+            self.assertEqual(row['files'], ['prepared.gz'])
+            self.assertTrue(row['requires_base'])
+            self.assertEqual(row['source'], ['supplement-source.tar', 'supplement-README.md'])
+            for notice in ('notices/supplement/musl-COPYRIGHT', 'notices/supplement/TinyCC-copyright',
+                           'notices/supplement/GCC-RUNTIME-NOTICE.txt', 'notices/supplement/GCC-exception-3.1.txt'):
+                self.assertIn(notice, row['notices'])
+        for name in ('supplement', 'session-helper'):
+            self.assertIn('GCC-exception-3.1', rows[name]['licences'])
+            self.assertIn('GPL-3.0-or-later', rows[name]['licences'])
+            self.assertIn('crtbeginS.o and crtendS.o', rows[name]['statement'])
+        library = rows['tinycc-library']['statement']
+        for header in ('float.h', 'stdalign.h', 'stdarg.h', 'stdbool.h', 'stddef.h', 'stdnoreturn.h', 'varargs.h',
+                       'libtcc1.o', 'alloca86_64.o', 'alloca86_64-bt.o', 'va_list.o', 'dsohandle.o'):
+            self.assertIn(header, library)
+        self.assertIn('course-and-lab-shared', rows['runtime-modules']['statement'])
+        self.assertIn('course-and-lab-shared', rows['session-helper']['statement'])
+        snapshot = rows['snapshot']
+        self.assertIn('page cache', snapshot['statement'])
+        self.assertEqual(set(snapshot['includes']) - set(rows), set())
+        self.assertLessEqual({'supplement', 'tinycc-library', 'session-helper'}, set(snapshot['includes']))
+        self.assertIn('GCC-exception-3.1', snapshot['licences'])
+
     def test_later_offline_files_need_no_redesign(self):
         p, texts = inv.policy()
         names = (HERE/'testdata'/'tree-names.txt').read_text().split()
@@ -329,8 +359,26 @@ class Sources(Temp):
         self.assertIn('supplement/inputs/tinycc-native.tar.bz2', names)
         self.assertIn('supplement/licences/TinyCC-copyright', names)
         self.assertIn('supplement/scripts/rebuild.sh', names)
+        for name in ('licences/GCC-RUNTIME-NOTICE.txt', 'licences/GCC-exception-3.1.txt', 'scripts/linkcheck.py'):
+            self.assertIn('supplement/' + name, names)
         self.assertEqual(len(listing.splitlines()), len(names) - 1)
         self.assertEqual((self.tmp/'a'/sources.SUPPLEMENT_README).read_text(), (folder/'README.md').read_text())
+
+    def test_supplement_refuses_another_tar(self):
+        folder = fx.supplement(self.tmp/'supp')
+        build = fx.build(self.tmp/'build')
+        (folder/'linkcheck.py').write_text('changed\n')
+        with self.assertRaisesRegex(ValueError, 'differs from its pin'):
+            sources.supplement(build, self.tmp/'a', folder)
+
+    def test_the_release_makes_the_pinned_supplement_tar(self):
+        # The release and the capture run make the tar with the same code, so a
+        # release carries the bytes the reviewed capture uploaded beside the snapshot.
+        self.assertEqual(Path(sources.SOURCE.__file__).resolve(), (sources.SUPPLEMENT/'source.py').resolve())
+        self.assertEqual(sources.pins('source.sha256'), {
+            'supplement-source.tar': '4809c7701eeba802940b56fb32c64a71f289663b6cef13c675ecfa973dafd2d3'})
+        for name in sources.SOURCE.NOTICES:
+            self.assertIn('notices/supplement/' + name, sources.IN_TREE.values())
 
     def test_supplement_refuses_unpinned_input(self):
         folder = fx.supplement(self.tmp/'supp')
@@ -346,6 +394,8 @@ class Sources(Temp):
         tree.mkdir()
         added = sources.notices(build, tree, folder)
         self.assertEqual(sorted(added), sorted(sources.IN_TREE.values()))
+        self.assertEqual((tree/'notices/supplement/GCC-RUNTIME-NOTICE.txt').read_bytes(),
+                         (folder/'GCC-RUNTIME-NOTICE.txt').read_bytes())
         with self.assertRaisesRegex(ValueError, 'Already in the tree'):
             sources.notices(build, tree, folder)
 

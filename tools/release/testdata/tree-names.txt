@@ -958,7 +958,6 @@ common-licenses/LGPL-2.1
 common-licenses/LGPL-3
 common-licenses/MPL-1.1
 common-licenses/MPL-2.0
-compiler-channel.mjs
 guest.mjs
 index.html
 libraries.json

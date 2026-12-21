@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Make the release's own source files, byte for byte the same on every run.
 
-- supplement-source.tar: everything needed to rebuild TinyCC and the session
-  helper and to relink TinyCC, and nothing of any course. It holds the
-  pinned inputs (with the repacked TinyCC tar, never the upstream one, as
-  RC.7 did), the licence and copyright texts the build produced, and this
-  repository's supplement scripts. Its own SHA256SUMS lists every member.
-  Ported in idea from C Foundry's experiments/rc6/static/source.py, which
-  also put course files in it. This one carries none (contract section 9,
-  gap 13).
-- supplement-README.md: the supplement's build and relinking instructions
-  as a plain file, readable without unpacking (section 2).
+- supplement-source.tar and supplement-README.md, made by
+  tools/supplement/source.py, the same bytes the capture run uploads beside
+  the snapshot and checked against tools/supplement/source.sha256. The tar
+  holds everything needed to rebuild TinyCC, libtcc1.a and the session
+  helper and to relink TinyCC, and nothing of any course: the pinned inputs,
+  the licence and copyright texts, the GCC start-up code notice and the
+  GCC Runtime Library Exception, and the supplement scripts.
 - runtime-linux-source.tar.gz: this repository at the release commit, from
   git archive. It is the source of the runtime modules and of the snapshot's
   capture scripts and configuration (section 2, "Snapshot").
@@ -23,31 +20,39 @@ Every check fails closed. Usage:
 """
 import gzip
 import hashlib
-import io
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 
 import common
 from common import require
 
 SUPPLEMENT = common.ROOT/'tools'/'supplement'
-SCRIPTS = ('README.md', 'BUILD-LICENSE.txt', 'build.sh', 'rebuild.sh', 'repack.py', 'session.c',
-           'inputs.sha256', 'outputs.sha256', 'repacked.sha256', 'copies.txt')
-# Licence and copyright texts from the build, by their path in tools/, with the name they get.
-TEXTS = {
-    'licences/GPL-2': 'GPL-2', 'licences/LGPL-2': 'LGPL-2', 'licences/LGPL-2.1': 'LGPL-2.1',
-    'src/debian/copyright': 'TinyCC-copyright', 'musl-1.2.3/COPYRIGHT': 'musl-COPYRIGHT',
-}
-# Where each text goes in the version folder. components.json lists these folders.
+
+
+def _load_source():
+    """tools/supplement/source.py, which makes the supplement source file."""
+    spec = importlib.util.spec_from_file_location('supplement_source', SUPPLEMENT/'source.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+SOURCE = _load_source()
+TEXTS = SOURCE.TEXTS
+# Where each text goes in the version folder. components.json lists these
+# folders. The licence and copyright texts come from the build, the two GCC
+# texts from tools/supplement; all of them are also in supplement-source.tar.
 IN_TREE = {
     'GPL-2': 'licences/supplement/GPL-2', 'LGPL-2': 'licences/supplement/LGPL-2',
     'LGPL-2.1': 'licences/supplement/LGPL-2.1', 'TinyCC-copyright': 'notices/supplement/TinyCC-copyright',
     'musl-COPYRIGHT': 'notices/supplement/musl-COPYRIGHT',
+    'GCC-RUNTIME-NOTICE.txt': 'notices/supplement/GCC-RUNTIME-NOTICE.txt',
+    'GCC-exception-3.1.txt': 'notices/supplement/GCC-exception-3.1.txt',
 }
-SUPPLEMENT_TAR = 'supplement-source.tar'
-SUPPLEMENT_README = 'supplement-README.md'
+SUPPLEMENT_TAR = SOURCE.TAR
+SUPPLEMENT_README = SOURCE.README
 REPOSITORY_TAR = 'runtime-linux-source.tar.gz'
 
 
@@ -62,47 +67,13 @@ def checked(path, pin, what):
     return path.read_bytes()
 
 
-def write_tar(members, out):
-    """A plain USTAR tar of name -> bytes, sorted, with fixed owner, mode and time."""
-    with tarfile.open(out, 'x', format=tarfile.USTAR_FORMAT) as archive:
-        for name in sorted(members, key=common.by_parts):
-            item = tarfile.TarInfo(name)
-            item.size = len(members[name])
-            item.mode = 0o755 if name.endswith('.sh') else 0o644
-            item.mtime = 0
-            item.uid = item.gid = 0
-            item.uname = item.gname = ''
-            archive.addfile(item, io.BytesIO(members[name]))
-
-
-def supplement_members(build, folder=None):
-    """The files of supplement-source.tar, checked against the pins in tools/supplement."""
-    folder = folder or SUPPLEMENT
-    build = Path(build)
-    files = {}
-    for name, pin in pins('repacked.sha256', folder).items():
-        # The repacked TinyCC tar is made by rebuild.sh in tools/. The rest are downloads.
-        where = build/'tools'/name if name == 'tinycc-native.tar.bz2' else build/'inputs'/name
-        files['inputs/' + name] = checked(where, pin, 'input ' + name)
-    outputs = pins('outputs.sha256', folder)
-    for path, name in TEXTS.items():
-        require(path in outputs, 'No pin for ' + path)
-        files['licences/' + name] = checked(build/'tools'/path, outputs[path], path)
-    for name in SCRIPTS:
-        files['scripts/' + name] = (folder/name).read_bytes()
-    listing = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n'
-                      for name, data in sorted(files.items(), key=lambda kv: common.by_parts(kv[0])))
-    files['SHA256SUMS'] = listing.encode()
-    return {'supplement/' + name: data for name, data in files.items()}
-
-
 def supplement(build, output, folder=None):
-    """Write supplement-source.tar and supplement-README.md into output."""
-    folder = folder or SUPPLEMENT
+    """Write supplement-source.tar and supplement-README.md into output with
+    tools/supplement/source.py. It fails unless the tar matches the pin in
+    the folder's source.sha256."""
+    folder = Path(folder or SUPPLEMENT)
+    SOURCE.make(build, output, folder)
     output = Path(output)
-    output.mkdir(parents=True, exist_ok=True)
-    write_tar(supplement_members(build, folder), output/SUPPLEMENT_TAR)
-    (output/SUPPLEMENT_README).write_bytes((folder/'README.md').read_bytes())
     return {name: common.sha256_file(output/name) for name in (SUPPLEMENT_TAR, SUPPLEMENT_README)}
 
 
@@ -123,11 +94,15 @@ def repository(commit, output, root=common.ROOT):
 
 def notices(build, tree, folder=None):
     """Add the supplement's notices and licence texts to the version folder. They must not exist yet."""
+    folder = Path(folder or SUPPLEMENT)
     build, tree = Path(build), Path(tree)
     outputs = pins('outputs.sha256', folder)
+    texts = {name: checked(build/'tools'/path, outputs[path], path) for path, name in TEXTS.items()}
+    for name in SOURCE.NOTICES:
+        texts[name] = (folder/name).read_bytes()
+    require(set(texts) == set(IN_TREE), 'The supplement texts differ from IN_TREE')
     added = {}
-    for path, name in TEXTS.items():
-        data = checked(build/'tools'/path, outputs[path], path)
+    for name, data in texts.items():
         target = tree/IN_TREE[name]
         require(not target.exists(), 'Already in the tree: ' + IN_TREE[name])
         target.parent.mkdir(parents=True, exist_ok=True)
