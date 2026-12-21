@@ -239,6 +239,7 @@ class Assemble(Fixture):
         self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.iterdir()), ['release', 'site'])
         self.assertTrue((out/'site/v0.2.0-rc.1/SHA256SUMS').is_file())
         self.assertEqual(report['source']['name'], assemble.BASE_NAME)
+        self.assertEqual(report['rc4'], assemble.rc4())
         with self.assertRaisesRegex(ValueError, 'Output exists'):
             assemble.assemble(out, self.cache, open_url=self.serve())
 
@@ -257,6 +258,19 @@ class Assemble(Fixture):
 
 
 class Pins(unittest.TestCase):
+    def test_rc4_sources(self):
+        # The capture's source list names the rc.4 source asset, which can be
+        # downloaded on its own, not the gzip that exists only inside RC.7.
+        rc4 = assemble.rc4()
+        self.assertEqual(rc4['source'], {
+            'name': 'complete-corresponding-source.tar', 'bytes': 816824320,
+            'sha256': '9979ae93bf509671d94be769a554af8a1d70cc9c28f0adfc15f3e3780a6a7e08',
+            'url': assemble.SHARED + 'v0.1.0-rc.4/complete-corresponding-source.tar',
+            'release': assemble.RELEASE_PAGE})
+        self.assertEqual(rc4['licences']['bundle']['url'], assemble.FILES[assemble.BUNDLE][0])
+        for url in (rc4['notices']['page'], rc4['licences']['page'], rc4['notices']['release']):
+            self.assertTrue(url.startswith('https://'), url)
+
     def test_release_files(self):
         for name, (url, size, pin) in assemble.FILES.items():
             self.assertTrue(url.endswith('/' + name))

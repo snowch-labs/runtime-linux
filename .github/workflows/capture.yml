@@ -1,0 +1,208 @@
+name: Snapshot capture
+# Assembles the base tree, rebuilds the supplement, adds the runtime modules,
+# captures the snapshot twice in headless Chrome on 127.0.0.1, seals the
+# first capture and checks the sealed tree in the browser. It then rebuilds
+# the sealed tree from the files it is about to upload, as a release would.
+#
+# Capture once, carry by digest. The run first uploads the supplement source
+# file, checked against its pin, as the artifact "supplement-source". Only
+# then does it capture, and only if every later step passes does it upload
+# prepared.gz and the capture report capture.json as the artifact
+# "snapshot". capture.json lists the three source files: that artifact's
+# link, the rc.4 base source asset and this repository's archive at the
+# capture commit, with the rc.4 notices and licence texts (decision 39 of the
+# release contract). The run checks that each link answers.
+#
+# A run on main keeps the snapshot 89 days and its source 90, the most
+# GitHub allows; a pull request run keeps them 1 and 2 days. The source
+# always outlives the snapshot. While kept, any signed-in GitHub user can
+# download them. Only the artifact of a run on main can be released, after
+# its licensing review: the release workflow finds it by the run id pinned
+# in release/manifest.json,
+# with the reviewed SHA-256 and size (tools/capture/README.md). The second
+# capture is only compared with the first and is not uploaded. The capture
+# method is warm-gcc unless the run is started by hand with normal. The run
+# publishes no release and deploys nothing. It is not a required check.
+on:
+  workflow_dispatch:
+    inputs:
+      method:
+        description: warm-gcc (one throwaway GCC build before saving), or normal
+        type: choice
+        options: [warm-gcc, normal]
+        default: warm-gcc
+  # A run on main makes the snapshot a release can carry.
+  push:
+    branches: [main]
+    paths:
+      - runtime/**
+      - tools/base/**
+      - tools/capture/**
+      - tools/supplement/**
+      - release/site.json
+      - .github/workflows/capture.yml
+  pull_request:
+    paths:
+      - runtime/**
+      - tools/base/**
+      - tools/capture/**
+      - tools/supplement/**
+      - release/site.json
+      - .github/workflows/capture.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: capture-${{ github.ref }}
+  # A newer push to a pull request cancels its running run. A running run on
+  # main is not cancelled, but a run on main that is still waiting is replaced
+  # when a newer one joins the group.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      # Days to keep the snapshot, and its source one day longer, so the
+      # snapshot never outlives its source. 90 is GitHub's most for a public
+      # repository. A pull request run only checks the method.
+      RETENTION: ${{ github.event_name == 'pull_request' && 1 || 89 }}
+      SOURCE_RETENTION: ${{ github.event_name == 'pull_request' && 2 || 90 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # The pull request's head commit itself, not a merge commit, so the
+          # digest file names a commit of this repository's history.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+      - name: Install the locked browser driver
+        run: npm ci --prefix tools/capture --ignore-scripts --no-audit --no-fund
+      - name: Assemble the base tree from the release files
+        run: |
+          set -euo pipefail
+          python3 -B tools/base/assemble.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/cache" > "$RUNNER_TEMP/base.json"
+          rm -rf -- "$RUNNER_TEMP/cache" "$RUNNER_TEMP/base/release"
+          cat "$RUNNER_TEMP/base.json"
+      - name: Rebuild the supplement offline and compare it with its pins
+        run: bash tools/supplement/build.sh "$RUNNER_TEMP/supplement"
+      - name: Make the supplement source file and check it against its pin
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/supplement/source.py "$RUNNER_TEMP/supplement" "$RUNNER_TEMP/source" \
+            | tee "$RUNNER_TEMP/source.json"
+          (cd "$RUNNER_TEMP/source" && sha256sum --strict -c "$GITHUB_WORKSPACE/tools/supplement/source.sha256")
+      # The source goes up first. If this upload fails, nothing is captured,
+      # so no snapshot is ever uploaded without its source beside it.
+      - name: Upload the supplement source file
+        id: source
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: supplement-source
+          path: ${{ runner.temp }}/source/
+          if-no-files-found: error
+          retention-days: ${{ env.SOURCE_RETENTION }}
+          compression-level: 0
+      - name: Add the runtime modules, capture the snapshot twice and scan it
+        env:
+          CAPTURE_METHOD: ${{ inputs.method || 'warm-gcc' }}
+          CAPTURE_SUPPLEMENT_URL: ${{ steps.source.outputs.artifact-url }}
+          CAPTURE_RETENTION_DAYS: ${{ env.RETENTION }}
+          CAPTURE_SOURCE_RETENTION_DAYS: ${{ env.SOURCE_RETENTION }}
+        run: |
+          set -euo pipefail
+          export CHROMIUM="$(command -v google-chrome)"
+          version=$(ls "$RUNNER_TEMP/base/site")
+          export CAPTURE_BASE_REPORT="$RUNNER_TEMP/base.json"
+          export CAPTURE_SUPPLEMENT_REPORT="$RUNNER_TEMP/source.json"
+          node tools/capture/capture.cjs "$RUNNER_TEMP/base/site/$version" \
+            "$RUNNER_TEMP/supplement/tools" "$RUNNER_TEMP/runtime" > "$RUNNER_TEMP/capture.json"
+          cat "$RUNNER_TEMP/capture.json"
+      - name: Check restore, path binding and both compilers in the browser
+        run: |
+          set -euo pipefail
+          export CHROMIUM="$(command -v google-chrome)"
+          node tools/capture/verify.cjs "$RUNNER_TEMP/runtime" | tee "$RUNNER_TEMP/verify.jsonl"
+      - name: Rebuild the sealed tree from the files to upload, as a release would
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/runtime/snapshot"
+          version=$(ls "$RUNNER_TEMP/base/site")
+          expected=$(node -e 'console.log(require(process.argv[1]).stage.descriptor.sha256)' "$artifact/capture.json")
+          node tools/capture/carry.cjs "$RUNNER_TEMP/base/site/$version" "$artifact" "$RUNNER_TEMP/carried" "$expected" \
+            | tee "$RUNNER_TEMP/carry.json"
+          cmp "$RUNNER_TEMP/runtime/runtime-linux/$version/SHA256SUMS" "$RUNNER_TEMP/carried/runtime-linux/$version/SHA256SUMS"
+          rm -rf -- "$RUNNER_TEMP/carried"
+      - name: Check that every source link in the report answers
+        run: |
+          set -euo pipefail
+          node tools/capture/capture.cjs --links "$RUNNER_TEMP/runtime/snapshot/capture.json" > "$RUNNER_TEMP/links.txt"
+          # One byte of each, so a release asset's size shows in Content-Range.
+          while read -r url bytes; do
+            got=$(curl -sSL -r 0-0 --retry 4 --retry-all-errors -o /dev/null \
+              -w '%{http_code} %header{content-range}' "$url")
+            echo "$got $url"
+            case "${got%% *}" in 200|206) ;; *) echo "::error::$url answered ${got%% *}"; exit 1 ;; esac
+            if [ -n "$bytes" ] && [ "${got##*/}" != "$bytes" ]; then
+              echo "::error::$url has ${got##*/} bytes, expected $bytes"; exit 1
+            fi
+          done < "$RUNNER_TEMP/links.txt"
+      - name: Upload the snapshot for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot
+          path: ${{ runner.temp }}/runtime/snapshot/
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION }}
+          compression-level: 0
+      - name: Report
+        if: always()
+        env:
+          CAPTURE_METHOD: ${{ inputs.method || 'warm-gcc' }}
+        run: |
+          set -euo pipefail
+          {
+            echo '## Snapshot capture'
+            echo '```text'
+            google-chrome --version
+            echo "Node $(node --version)"
+            (cd "$RUNNER_TEMP/runtime/runtime-linux"/* && sha256sum prepared.gz SHA256SUMS && wc -c prepared.gz) || true
+            echo '```'
+            if [ -f "$RUNNER_TEMP/runtime/snapshot/capture.json" ]; then
+              echo '### Artifact "snapshot": the digest'
+              echo 'Uploaded only if every step passed, with prepared.gz and capture.json.'
+              echo '```json'
+              node -e 'console.log(JSON.stringify(require(process.argv[1]).digest, null, 1))' \
+                "$RUNNER_TEMP/runtime/snapshot/capture.json"
+              echo '```'
+            fi
+            echo '### Source of this capture'
+            echo "Snapshot kept ${RETENTION} days, its source ${SOURCE_RETENTION}. The supplement source was uploaded first:"
+            echo '```text'
+            cat "$RUNNER_TEMP/source.json" 2>/dev/null || echo 'not made'
+            echo '```'
+            if [ -f "$RUNNER_TEMP/runtime/snapshot/capture.json" ]; then
+              node -e '
+                const s = require(process.argv[1]).digest.sources;
+                const n = (x) => x.toLocaleString("en");
+                console.log(`- Supplement: [${s.supplement.artifact}](${s.supplement.url}), \`${s.supplement.file}\`, ${n(s.supplement.bytes)} bytes, SHA-256 \`${s.supplement.sha256}\`, with \`${s.supplement.readme}\`.`);
+                console.log(`- Base: [${s.base.name}](${s.base.url}), ${n(s.base.bytes)} bytes, SHA-256 \`${s.base.sha256}\`, from [rc.4](${s.base.release}). A release will carry it gzipped as \`${s.base_release_file.name}\` (${n(s.base_release_file.bytes)} bytes, SHA-256 \`${s.base_release_file.sha256}\`).`);
+                console.log(`- This repository at the capture commit: [${s.repository.commit}](${s.repository.tree}), [archive](${s.repository.archive}).`);
+                console.log(`- rc.4 notices: [page](${s.notices.page}), [release notes](${s.notices.release}). Licence texts: [page](${s.licences.page}), and \`${s.licences.bundle.members.join("\`, \`")}\` in [${s.licences.bundle.name}](${s.licences.bundle.url}).`);
+              ' "$RUNNER_TEMP/runtime/snapshot/capture.json" || true
+            fi
+            echo "- Capture method: \`${CAPTURE_METHOD}\`."
+            for name in base.json capture.json verify.jsonl carry.json links.txt; do
+              if [ -f "$RUNNER_TEMP/$name" ]; then
+                echo "### $name"
+                echo '```json'
+                cat "$RUNNER_TEMP/$name"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

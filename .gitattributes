@@ -1,0 +1,2 @@
+# A byte-for-byte copy of GCC's COPYING.RUNTIME, which ends with a blank line.
+tools/supplement/GCC-exception-3.1.txt -whitespace

@@ -20,6 +20,9 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
       - name: Screen tracked files for binaries, excluded paths and credentials
         run: python3 -B tools/checks/source_check.py
       - name: Compare the source check with shared's, read anonymously at a pinned commit
@@ -36,10 +39,16 @@ jobs:
           set -euo pipefail
           python3 -B -m unittest discover -s tools/base -v
           python3 -B -m unittest discover -s tools/supplement -v
-      - name: Compare the copied supplement files with their sources, read anonymously at pinned commits
+      - name: Test the runtime modules and the capture tools with small fixtures
         run: |
           set -euo pipefail
-          grep -v '^#' tools/supplement/copies.txt | while read -r repo commit path here; do
+          node --version
+          node --test 'runtime/*.test.mjs' 'tools/capture/*.test.*'
+          for file in tools/capture/*.cjs; do node --check "$file"; done
+      - name: Compare the copied files with their sources, read anonymously at pinned commits
+        run: |
+          set -euo pipefail
+          cat tools/supplement/copies.txt tools/capture/copies.txt | grep -v '^#' | while read -r repo commit path here; do
             curl -q --proto '=https' -fsS --retry 3 --max-time 60 \
               "https://raw.githubusercontent.com/$repo/$commit/$path" | cmp - "$here"
           done
