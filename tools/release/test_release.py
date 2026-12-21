@@ -122,7 +122,13 @@ class RealPolicy(unittest.TestCase):
         for header in ('float.h', 'stdalign.h', 'stdarg.h', 'stdbool.h', 'stddef.h', 'stdnoreturn.h', 'varargs.h',
                        'libtcc1.o', 'alloca86_64.o', 'alloca86_64-bt.o', 'va_list.o', 'dsohandle.o'):
             self.assertIn(header, library)
+        self.assertIn('not linked into a combine executable', library)
+        self.assertIn('plain GPL-2.0-or-later', library)
         self.assertIn('course-and-lab-shared', rows['runtime-modules']['statement'])
+        self.assertIn('three-line directions comment', rows['runtime-modules']['statement'])
+        # The exception text is the one the supplement ships and the pinned tar holds.
+        self.assertEqual(texts['GCC-exception-3.1'], 'notices/supplement/GCC-exception-3.1.txt')
+        self.assertEqual(sources.IN_TREE['GCC-exception-3.1.txt'], texts['GCC-exception-3.1'])
         self.assertIn('course-and-lab-shared', rows['session-helper']['statement'])
         snapshot = rows['snapshot']
         self.assertIn('page cache', snapshot['statement'])

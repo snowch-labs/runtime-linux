@@ -98,7 +98,7 @@
       "optional": ["sw.js", "frame.html", "frame.mjs", "offline-manifest.json"],
       "notices": ["LICENSE"],
       "source": ["runtime-linux-source.tar.gz"],
-      "statement": "loader.mjs, session.mjs, ping.mjs and guest.mjs are copied unchanged from the course-and-lab-shared repository, under its MIT licence, the same terms as LICENSE. runtime.mjs and profile-data.mjs are this repository's own, also MIT. tools/capture/copies.txt in the source names the commit and path of each copy."
+      "statement": "loader.mjs, session.mjs, ping.mjs and guest.mjs are copied unchanged from the course-and-lab-shared repository, except that the served loader.mjs starts with a three-line directions comment, under its MIT licence, the same terms as LICENSE. runtime.mjs and profile-data.mjs are this repository's own, also MIT. The served runtime.mjs starts with the same comment. tools/capture/copies.txt in the source names the commit and path of each copy."
     },
     {
       "name": "rc4-profiles",
@@ -121,7 +121,7 @@
     {
       "name": "tinycc-library",
       "title": "TinyCC's helper library libtcc1.a (/tmp/tiny/libtcc1.a) and its seven headers (/tmp/tiny/include). They run only inside the snapshot.",
-      "statement": "libtcc1.a holds libtcc1.o, alloca86_64.o, alloca86_64-bt.o, va_list.o and dsohandle.o, built by TinyCC from its own source. libtcc1.o is built from lib/libtcc1.c, which Debian lists as GPL-2.0-or-later. Its header adds: \"In addition to the permissions in the GNU General Public License, the Free Software Foundation gives you unlimited permission to link the compiled version of this file into combinations with other programs, and to distribute those combinations without any restriction coming from the use of this file.\" The other members and the headers float.h, stdalign.h, stdarg.h, stdbool.h, stddef.h and stdnoreturn.h are LGPL-2.1-or-later. varargs.h is public domain. A program that TinyCC links with libtcc1.a gets copies of these members. See notices/supplement/TinyCC-copyright.",
+      "statement": "libtcc1.a holds libtcc1.o, alloca86_64.o, alloca86_64-bt.o, va_list.o and dsohandle.o, built by TinyCC from its own source. libtcc1.o is built from lib/libtcc1.c, which Debian lists as GPL-2.0-or-later. Its header adds: \"In addition to the permissions in the GNU General Public License, the Free Software Foundation gives you unlimited permission to link the compiled version of this file into combinations with other programs, and to distribute those combinations without any restriction coming from the use of this file. (The General Public License restrictions do apply in other respects; for example, they cover modification of the file, and distribution when not linked into a combine executable.)\" libtcc1.a is shipped in the snapshot as an archive, not linked into a program, so it is under plain GPL-2.0-or-later here. Its source is in supplement-source.tar on the same release. The other members and the headers float.h, stdalign.h, stdarg.h, stdbool.h, stddef.h and stdnoreturn.h are LGPL-2.1-or-later. varargs.h is public domain. A program that TinyCC links with libtcc1.a gets copies of these members. See notices/supplement/TinyCC-copyright.",
       "requires_base": true,
       "licences": ["GPL-2.0-or-later", "LGPL-2.1-or-later"],
       "files": ["prepared.gz"],

@@ -6,7 +6,7 @@
     "BSD-2-Clause": "licences/emulator/rust/licenses/BSD-2-Clause.txt",
     "BSD-3-Clause": "licences/common-licenses/BSD",
     "BSD-4-Clause": "licences/c-dev/notices/libsasl2-2",
-    "GCC-exception-3.1": "licences/emulator/rust/licenses/GCC-exception-3.1.txt",
+    "GCC-exception-3.1": "notices/supplement/GCC-exception-3.1.txt",
     "GPL-2.0-only": "licences/common-licenses/GPL-2",
     "GPL-2.0-or-later": "licences/common-licenses/GPL-2",
     "GPL-3.0-or-later": "licences/common-licenses/GPL-3",
