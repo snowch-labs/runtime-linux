@@ -456,8 +456,12 @@ class Release(Temp):
         data = common.read_json(release/'inventory.json')
         for name in offline_files.NAMES:
             self.assertTrue((folder/name).is_file(), name)
-        for name in offline_files.COPIED:
-            self.assertEqual((folder/name).read_bytes(), (offline_files.HERE/name).read_bytes())
+        self.assertEqual((folder/'sw.js').read_bytes(), (offline_files.HERE/'sw.js').read_bytes())
+        self.assertEqual((folder/'frame.mjs').read_bytes(),
+                         fx.DIRECTIONS + (offline_files.HERE/'frame.mjs').read_bytes())
+        # Section 2, "Directions for third parties": every module that starts the runtime.
+        for name in offline_files.DIRECTED:
+            self.assertTrue((folder/name).read_bytes().startswith(fx.DIRECTIONS), name)
         # The manifest lists every Pages row but its own, notices and licences included.
         manifest = json.loads((folder/offline_files.MANIFEST).read_bytes())
         listed = {r['path'] for r in manifest['files']}
@@ -544,6 +548,15 @@ class Release(Temp):
             with self.assertRaisesRegex(ValueError, 'outside core: licences/common-licenses/GPL-2'):
                 offline_files.check(folder, data, fx.SITE, fx.SETS)
         path.write_text(json.dumps(good))
+        offline_files.check(folder, data, fx.SITE, fx.SETS)
+        # A module that starts the runtime without the directions comment first.
+        for name in offline_files.DIRECTED:
+            module = folder/name
+            kept = module.read_bytes()
+            module.write_bytes(kept[len(fx.DIRECTIONS):])
+            with self.assertRaisesRegex(ValueError, 'no directions comment first in ' + name):
+                offline_files.check(folder, data, fx.SITE, fx.SETS)
+            module.write_bytes(kept)
         offline_files.check(folder, data, fx.SITE, fx.SETS)
 
     def test_the_committed_sets_cover_the_disk(self):
