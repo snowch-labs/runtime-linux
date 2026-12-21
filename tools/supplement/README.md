@@ -196,9 +196,11 @@ is linked in, quotes the exception, and says where that GCC source is
 published: the Debian source package `gcc-14` 14.2.0-19.
 
 `build.sh` keeps the notice true. It checks that `gcc-14` and
-`libgcc-14-dev` are 14.2.0-19, relinks both tools with a link map,
-checks that the results are the shipped bytes, and runs `linkcheck.py`
-on the maps. The build fails if any other GCC file, any member of a GCC
-archive, or any other file under `/usr/` is linked in. If that ever
+`libgcc-14-dev` are 14.2.0-19 and `binutils` is 2.44-3, and that
+`crtbeginS.o` and `crtendS.o` have the SHA-256 the notice gives, read
+from the notice. It relinks both tools with a link map, checks that the
+results are the shipped bytes, and runs `linkcheck.py` on the maps. The
+build fails on any difference, and if any other GCC file, any member of
+a GCC archive, or any other file under `/usr/` is linked in. If that ever
 happens, the notice and this decision must be looked at again before the
 pins move.

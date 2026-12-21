@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {gzipSync, gunzipSync} = require('node:zlib');
 const stage = require('./stage.cjs');
-const {DEFAULT_METHOD, SOURCE, difference, links, method, requireSources, sources} = require('./capture.cjs');
+const {DEFAULT_METHOD, SOURCE, difference, links, method, requireRetention, requireSources, sources} = require('./capture.cjs');
 const {carry} = require('./carry.cjs');
 
 const {sha} = stage;
@@ -316,6 +316,16 @@ test('the report lists the three sources, the notices and the licence texts', (t
   // A supplement source file that differs from its pin is refused.
   fs.writeFileSync(path.join(dir, 'source.json'), JSON.stringify({'supplement-source.tar': {bytes: 9, sha256: 'd'.repeat(64)}}));
   assert.throws(() => sources(commit, env), /differs from its pin/);
+});
+
+test('a workflow run keeps the source longer than the snapshot', () => {
+  for (const kept of [{retention_days: 1, source_retention_days: 2}, {retention_days: 89, source_retention_days: 90}])
+    assert.equal(requireRetention(kept), kept);
+  for (const [kept, message] of [[{retention_days: 90, source_retention_days: 90}, /must outlive/],
+    [{retention_days: 2, source_retention_days: 1}, /must outlive/],
+    [{retention_days: 90, source_retention_days: 91}, /within 1 to 90/],
+    [{retention_days: null, source_retention_days: 2}, /not set/], [null, /not set/]])
+    assert.throws(() => requireRetention(kept), message);
 });
 
 test('the capture source includes the address setting', () => {

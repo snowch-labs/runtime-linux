@@ -213,8 +213,16 @@ class LinkCheck(unittest.TestCase):
                      '-o "$maps/session" -Wl,-Map="$maps/session.map"',
                      './cc-static -o "$maps/tcc" tcc.o libtcc.a -lm -lpthread -ldl -s -Wl,-Map="$maps/tcc.map"',
                      'cmp "$maps/session" "$out/tools/session"', 'cmp "$maps/tcc" "$out/tools/src/tcc"',
-                     '"$maps/session.map" "$maps/tcc.map"'):
+                     '"$maps/session.map" "$maps/tcc.map"',
+                     'test "$(dpkg-query -W -f="\\${Version}" binutils)" = 2.44-3',
+                     '"$here/GCC-RUNTIME-NOTICE.txt"', 'test "$(wc -l <"$maps/crt.sha256")" = 2',
+                     '(cd "$gccdir" && sha256sum --strict -c "$maps/crt.sha256")'):
             self.assertIn(line, script)
+        # The digests checked are the two the notice gives, in the form build.sh reads.
+        notice = (HERE/'GCC-RUNTIME-NOTICE.txt').read_text()
+        rows = re.findall(r'^  ([0-9a-f]{64})  (crt(?:begin|end)S\.o)$', notice, re.M)
+        self.assertEqual([name for _, name in rows], ['crtbeginS.o', 'crtendS.o'])
+        self.assertLess(check, script.index("bash -euc '") + script[script.index("bash -euc '"):].index("\n  '"))
         self.assertIn('gcc-14=14.2.0-19', script)
 
 

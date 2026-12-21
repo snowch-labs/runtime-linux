@@ -115,8 +115,9 @@ thing on a pull request or a push to `main` that changes `runtime/`,
 `tools/base/`, `tools/capture/`, `tools/supplement/`, `release/site.json`
 or the workflow, or by hand. It is not a required check. It makes no
 release and deploys nothing, but its artifacts are public to any
-signed-in GitHub user while kept: 90 days for a run on `main`, 1 day for
-a pull request run.
+signed-in GitHub user while kept. A run on `main` keeps the snapshot 89
+days and its source 90, the most GitHub allows; a pull request run keeps
+them 1 and 2 days. The source always outlives the snapshot.
 
 Capture once, carry by digest. Each capture run first uploads the
 supplement source file, checked against `tools/supplement/source.sha256`,

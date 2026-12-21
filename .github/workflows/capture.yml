@@ -13,10 +13,12 @@ name: Snapshot capture
 # capture commit, with the rc.4 notices and licence texts (decision 39 of the
 # release contract). The run checks that each link answers.
 #
-# A run on main keeps both artifacts 90 days; a pull request run keeps them
-# 1 day. While kept, any signed-in GitHub user can download them. Only the
-# artifact of a run on main can be released, after its licensing review: the
-# release workflow finds it by the run id pinned in release/manifest.json,
+# A run on main keeps the snapshot 89 days and its source 90, the most
+# GitHub allows; a pull request run keeps them 1 and 2 days. The source
+# always outlives the snapshot. While kept, any signed-in GitHub user can
+# download them. Only the artifact of a run on main can be released, after
+# its licensing review: the release workflow finds it by the run id pinned
+# in release/manifest.json,
 # with the reviewed SHA-256 and size (tools/capture/README.md). The second
 # capture is only compared with the first and is not uploaded. The capture
 # method is warm-gcc unless the run is started by hand with normal. The run
@@ -63,8 +65,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
-      # Days to keep both artifacts. A pull request run only checks the method.
-      RETENTION: ${{ github.event_name == 'pull_request' && 1 || 90 }}
+      # Days to keep the snapshot, and its source one day longer, so the
+      # snapshot never outlives its source. 90 is GitHub's most for a public
+      # repository. A pull request run only checks the method.
+      RETENTION: ${{ github.event_name == 'pull_request' && 1 || 89 }}
+      SOURCE_RETENTION: ${{ github.event_name == 'pull_request' && 2 || 90 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -101,13 +106,14 @@ jobs:
           name: supplement-source
           path: ${{ runner.temp }}/source/
           if-no-files-found: error
-          retention-days: ${{ env.RETENTION }}
+          retention-days: ${{ env.SOURCE_RETENTION }}
           compression-level: 0
       - name: Add the runtime modules, capture the snapshot twice and scan it
         env:
           CAPTURE_METHOD: ${{ inputs.method || 'warm-gcc' }}
           CAPTURE_SUPPLEMENT_URL: ${{ steps.source.outputs.artifact-url }}
           CAPTURE_RETENTION_DAYS: ${{ env.RETENTION }}
+          CAPTURE_SOURCE_RETENTION_DAYS: ${{ env.SOURCE_RETENTION }}
         run: |
           set -euo pipefail
           export CHROMIUM="$(command -v google-chrome)"
@@ -176,7 +182,7 @@ jobs:
               echo '```'
             fi
             echo '### Source of this capture'
-            echo "Artifacts kept ${RETENTION} days. The supplement source was uploaded first:"
+            echo "Snapshot kept ${RETENTION} days, its source ${SOURCE_RETENTION}. The supplement source was uploaded first:"
             echo '```text'
             cat "$RUNNER_TEMP/source.json" 2>/dev/null || echo 'not made'
             echo '```'

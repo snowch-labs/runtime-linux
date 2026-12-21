@@ -36,10 +36,12 @@ What is linked in
   is under the MIT licence. See licences/musl-COPYRIGHT.
 
 scripts/build.sh keeps this notice true. It checks that gcc-14 and
-libgcc-14-dev are 14.2.0-19, relinks both tools with a link map, checks
-that the results are the shipped bytes, and runs scripts/linkcheck.py on
-the maps. The build fails if any other GCC file, any member of a GCC
-archive, or any other file under /usr/ is linked in.
+libgcc-14-dev are 14.2.0-19 and binutils is 2.44-3, and that crtbeginS.o
+and crtendS.o have the SHA-256 above, read from this notice. It relinks
+both tools with a link map, checks that the results are the shipped
+bytes, and runs scripts/linkcheck.py on the maps. The build fails on any
+difference, and if any other GCC file, any member of a GCC archive, or
+any other file under /usr/ is linked in.
 
 The exception
 

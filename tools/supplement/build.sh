@@ -52,14 +52,20 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
     (cd "$out/tools" && sha256sum src/libtcc1.a src/include/*.h)
     # GCC-RUNTIME-NOTICE.txt names this GCC and says that only its start-up
     # objects crtbeginS.o and crtendS.o are linked into tcc and session, and
-    # no member of libgcc.a or libgcc_eh.a. Check the versions, relink both
-    # tools with a link map, check that the results are the shipped bytes,
-    # and check the maps with linkcheck.py.
+    # no member of libgcc.a or libgcc_eh.a. Check the package versions and
+    # the SHA-256 of both objects against the notice, relink both tools with a
+    # link map, check that the results are the shipped bytes, and check the
+    # maps with linkcheck.py. Any difference fails the build.
     for package in gcc-14 libgcc-14-dev; do
       test "$(dpkg-query -W -f="\${Version}" "$package")" = 14.2.0-19
     done
+    test "$(dpkg-query -W -f="\${Version}" binutils)" = 2.44-3
     dpkg-query -W -f="\${Package} \${Version}\n" gcc-14 libgcc-14-dev binutils
+    gccdir=$(dirname "$(gcc -print-libgcc-file-name)")
     maps=$(mktemp -d)
+    grep -E "^  [0-9a-f]{64}  crt(begin|end)S\.o$" "$here/GCC-RUNTIME-NOTICE.txt" | sed "s/^  //" >"$maps/crt.sha256"
+    test "$(wc -l <"$maps/crt.sha256")" = 2
+    (cd "$gccdir" && sha256sum --strict -c "$maps/crt.sha256")
     (export PATH="$out/tools/musl/bin:$PATH"
      musl-gcc -static -Wall -Wextra -Werror -Os -s -Wl,--build-id=none "$here/session.c" \
        -o "$maps/session" -Wl,-Map="$maps/session.map"
@@ -67,9 +73,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
      ./cc-static -o "$maps/tcc" tcc.o libtcc.a -lm -lpthread -ldl -s -Wl,-Map="$maps/tcc.map")
     cmp "$maps/session" "$out/tools/session"
     cmp "$maps/tcc" "$out/tools/src/tcc"
-    python3 -I -B "$here/linkcheck.py" "$(dirname "$(gcc -print-libgcc-file-name)")" \
-      "$maps/session.map" "$maps/tcc.map"
-    (cd "$(dirname "$(gcc -print-libgcc-file-name)")" && sha256sum crtbeginS.o crtendS.o)
+    python3 -I -B "$here/linkcheck.py" "$gccdir" "$maps/session.map" "$maps/tcc.map"
     # The licence texts that travel with the supplement, from the same image.
     mkdir "$out/tools/licences"
     cp /usr/share/common-licenses/GPL-2 /usr/share/common-licenses/LGPL-2 \

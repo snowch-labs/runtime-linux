@@ -121,8 +121,21 @@ function run() {
   return {repository: env.GITHUB_REPOSITORY, id: Number(env.GITHUB_RUN_ID),
     attempt: Number(env.GITHUB_RUN_ATTEMPT), workflow: env.GITHUB_WORKFLOW_REF, event: env.GITHUB_EVENT_NAME,
     url: env.GITHUB_SERVER_URL + '/' + env.GITHUB_REPOSITORY + '/actions/runs/' + env.GITHUB_RUN_ID,
-    // Days the workflow keeps this run's artifacts.
-    retention_days: Number(env.CAPTURE_RETENTION_DAYS) || null};
+    // Days the workflow keeps this run's artifacts: the snapshot, and its
+    // source one day longer.
+    retention_days: Number(env.CAPTURE_RETENTION_DAYS) || null,
+    source_retention_days: Number(env.CAPTURE_SOURCE_RETENTION_DAYS) || null};
+}
+
+// A workflow run keeps the source longer than the snapshot, so the snapshot
+// never outlives its source. GitHub keeps a public repository's artifacts at
+// most 90 days.
+function requireRetention(kept) {
+  const snapshot = kept?.retention_days, source = kept?.source_retention_days;
+  assert.ok(Number.isInteger(snapshot) && Number.isInteger(source) && snapshot >= 1 && source <= 90,
+    'Retention: snapshot ' + snapshot + ' and source ' + source + ' days are not set within 1 to 90');
+  assert.ok(source > snapshot, 'Retention: the source (' + source + ' days) must outlive the snapshot (' + snapshot + ' days)');
+  return kept;
 }
 
 function playwrightVersion() {
@@ -269,6 +282,7 @@ async function main([base, supplement, output]) {
   if (process.env.GITHUB_RUN_ID) {
     assert.ok(built?.clean, 'A workflow capture needs a clean checkout');
     requireSources(list);
+    requireRetention(run());
   }
   report.digest = {
     artifact: stage.ARTIFACT,
@@ -303,4 +317,4 @@ if (require.main === module) {
     });
   }
 }
-module.exports = {DEFAULT_METHOD, SOURCE, difference, links, method, requireSources, sources};
+module.exports = {DEFAULT_METHOD, SOURCE, difference, links, method, requireRetention, requireSources, sources};

@@ -6,8 +6,10 @@ check it. They write nothing outside the output folder you give them.
 Nothing here makes a release or deploys. The
 [Snapshot capture](../../.github/workflows/capture.yml) workflow uploads
 the snapshot and its supplement source as workflow artifacts for review
-(below). While they are kept, 90 days for a run on `main` and 1 day for a
-pull request run, any signed-in GitHub user can download them.
+(below). While they are kept, any signed-in GitHub user can download
+them. A run on `main` keeps the snapshot 89 days and its source 90, the
+most GitHub allows for a public repository; a pull request run keeps them
+1 and 2 days. The source always outlives the snapshot.
 
 The runtime's address comes from one setting, `release/site.json`: the
 hosted folder, the directions comment and the paths here all follow it.
@@ -133,7 +135,8 @@ The capture fails if it finds:
   library, is listed as `fragments` and not refused;
 - the marker value of either capture.
 
-The scan proves that none of these byte strings is in the state. Memory
+The scan proves that none of these byte strings is in the state as plain
+bytes, in the expanded records. Memory
 is saved page by page with zero pages left out, so a string split across
 two pages that are not next to each other is not seen. The report's
 `scan` field lists what was checked and the URL hosts found.
@@ -143,11 +146,12 @@ prints nothing, and the emulator cannot read any of the names. So the
 names are gone, from the guest and from the emulator's 9p tree. The
 marker shows that the bytes are gone from the emulator's 9p store too:
 the second capture is saved once with the marker file present, and the
-scan must find the marker there; in both kept states it must not. The
-guest never opened the marker file, so this says nothing about guest
-memory. The copies of the tools were read by the guest, and freed guest
-pages may still hold their bytes. Those bytes are the same pinned files
-that are in `/tmp/tiny` and `/tmp/session` anyway.
+scan must find the marker there, and must not find either capture's
+marker in the one state that is kept. The guest never opened the marker
+file, so this says nothing about guest memory. The copies of the tools
+were read by the guest, and freed guest pages may still hold their
+bytes. Those bytes are the same pinned files that are in `/tmp/tiny` and
+`/tmp/session` anyway.
 
 For a downloaded artifact, `node tools/capture/scan.cjs prepared.gz TREE`
 runs the same scan, with that machine's paths, against the runtime
@@ -159,9 +163,13 @@ Two captures of the same tree are not the same bytes. So the snapshot is
 captured once, the licensing review checks those exact bytes, and the
 release carries them by digest. The owner decided this on 2026-12-20.
 
-What a capture run keeps. A run on `main` keeps its artifacts 90 days. A
-pull request run keeps them 1 day: it only checks the method, and a
-shorter life leaves less public. The run first uploads the supplement
+What a capture run keeps. A run on `main` keeps the snapshot 89 days and
+its source 90. A pull request run keeps them 1 and 2 days: it only checks
+the method, and a shorter life leaves less public. The source is kept one
+day longer, so the snapshot never outlives it, and a workflow capture
+fails unless that holds (`requireRetention` in `capture.cjs`).
+`capture.json` records both (`run.retention_days`,
+`run.source_retention_days`). The run first uploads the supplement
 source (below). Only then does it capture, and when every later step
 passes it uploads one workflow artifact, named `snapshot`, with exactly
 two files:
@@ -185,7 +193,7 @@ two files:
 
 The source beside the snapshot (decision 39 of the release contract).
 Before it captures, the run uploads the supplement's source file as the
-artifact `supplement-source`, kept as long as the snapshot:
+artifact `supplement-source`, kept one day longer than the snapshot:
 `supplement-source.tar` and `supplement-README.md`, made by
 `tools/supplement/source.py` and checked against
 `tools/supplement/source.sha256`. If that upload fails, nothing is
