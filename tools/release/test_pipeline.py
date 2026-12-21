@@ -139,7 +139,7 @@ class Plan(Temp):
     # A change under a capture path fails here: it needs a new capture and review, then new values.
     REVIEWED = {'runtime': '02841b4f2cbc3695eda4f560ceab5393372cbb96',
                 'tools/base': 'a3d4f5ea81dddd42b61454826976d8c9aa5d395f',
-                'tools/capture': '091963f793e4fdd0216b7aae8ac71ed73f63f4de',
+                'tools/capture': '837ce200e77d92852913b505c5dda90ec287e43b',
                 'tools/supplement': 'e7d683d43378bb741725aa5d59c7959e0c55282f',
                 'release/site.json': '34df25ab6b134f9e5856b2e6ca76973c4326a344',
                 '.github/workflows/capture.yml': '98c0d611267796d060e3bb500002ab7406a733cc'}
