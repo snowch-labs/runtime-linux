@@ -259,7 +259,15 @@ async function answer(event, request, url) {
   }
   // Keep a copy while the page reads its own. The loader checks its copy too.
   if (response.ok && !url.search) {
-    event.waitUntil(keep(path, copy(response)).then((kept) => kept && keepFrame()).catch(() => {}));
+    // The notices come before any other file. So a page that is only looked
+    // at, as the frame that a course opens to ask what is kept, starts no
+    // keeping. The frame's files are kept with the first file of a start.
+    const looked = FIRST.includes(path.slice(SCOPE.length)) || ['document', 'iframe'].includes(request.destination);
+    const body = copy(response);
+    event.waitUntil((async () => {
+      if (looked && !await caches.match(MANIFEST, {cacheName: CACHE})) return;
+      if (await keep(path, body)) await keepFrame();
+    })().catch(() => {}));
   }
   return response;
 }
