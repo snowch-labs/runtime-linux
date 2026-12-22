@@ -30,7 +30,9 @@ const NUMBER = '(?:0|[1-9][0-9]*)';
 const VERSION = new RegExp(`^v${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-rc\\.${NUMBER})?$`);
 // Served beside the base files. session.mjs and ping.mjs are copies listed in
 // tools/capture/copies.txt. runtime.mjs, loader.mjs and guest.mjs are ports.
-const MODULES = ['loader.mjs', 'runtime.mjs', 'session.mjs', 'ping.mjs', 'guest.mjs'];
+// console.c is the source of the guest part of console.mjs: the snapshot holds
+// it built, and a normal boot builds it from here.
+const MODULES = ['loader.mjs', 'runtime.mjs', 'session.mjs', 'ping.mjs', 'guest.mjs', 'console.mjs', 'console.c'];
 // The two modules a page imports start with the directions.
 const DIRECTED = new Set(['loader.mjs', 'runtime.mjs']);
 const STATE = 'prepared.gz';

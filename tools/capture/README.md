@@ -38,7 +38,13 @@ for one core.
    TinyCC's `stdbool.h`, `libtcc1.a`, the guest's startup files and libc.
    It hides the LLVM linker plugin from binutils (`hidePlugin` in
    `runtime/runtime.mjs`): a bind mount puts a folder holding only GCC's
-   LTO plugin over `/usr/lib/bfd-plugins`, in the guest's memory. With the
+   LTO plugin over `/usr/lib/bfd-plugins`, in the guest's memory. It makes
+   the guest wait an hour, not 30 seconds, for one disk read
+   (`waitForDisk`): the loader decides when a file has failed. It builds
+   the terminal helper from `runtime/console.c` with that TinyCC, as
+   `/tmp/lab-console/console`, removes the source, and runs it once with no
+   arguments, which does nothing. The report gives its size and SHA-256, and
+   both captures must agree on them. With the
    `warm-gcc` method it then builds the throwaway program.
    It stages the session helper in `/tmp/session`. It writes a marker
    file with a new random value to the 9p host folder (`/mnt/host`); the
@@ -61,22 +67,36 @@ for one core.
      program and a program that needs `libtcc1.a` (a variadic function,
      unsigned long long to and from double, `alloca`); GCC builds and runs
      a program; `ar`, `ranlib` and `nm` make and list a static library;
-     Python runs twice; GDB runs Python;
+     Python runs twice; GDB runs Python; the terminal helper in the
+     snapshot is byte for byte what the served `console.c` and TinyCC make, with and
+     without `libtcc1.a`, so nothing of that library is in it;
+     it types into a program, sends it Ctrl+C and runs it on two input
+     sets; the time limit ends a program whose child loops while it asks;
+     an interrupt ends a script with status 130, and kills one that
+     ignores it and one that starts processes without end, with its files
+     left in place;
    - loopback, hosted path, with Chrome's network throttle at 10 Mbit/s
-     and 40 ms: still restores. The loader gives up a restore only after
-     15 seconds with no progress, or after 10 minutes in all, so a slow
-     but steady download is not cut off;
+     and 40 ms: still restores. The loader gives up a file only when no
+     byte comes for about a minute, over several tries, and a restore after
+     10 minutes in all, so a slow but steady download is not cut off;
+   - loopback, unsteady network: the first request for each file that the
+     loader fetches gets a 503, breaks off half way or gets no answer, in
+     turn. It still restores, both compilers work, and the page hears that
+     files are late and that they come again;
    - simulated Pages, hosted path: the same, with the page at
      `https://snowch-labs.github.io/`;
    - simulated Pages, another path: the loader refuses the snapshot
-     before it asks for it, and the runtime boots normally with GCC;
+     before it asks for it, and the runtime boots normally with GCC. GCC
+     builds the terminal helper there, and the same typed input, input sets
+     and interrupts work;
    - simulated Pages, damaged snapshot: the digest check fails and the
      runtime boots normally;
    - loopback, another path: restores. The loader does not bind loopback
      folders, so a local or offline copy can restore anywhere.
 
-   In every case the LLVM linker plugin is hidden: by the snapshot after a
-   restore, and by `runtime.mjs` after a normal boot.
+   In every case the LLVM linker plugin is hidden and the guest waits for a
+   slow disk: from the snapshot after a restore, and by `runtime.mjs` after
+   a normal boot.
 
 For the simulated Pages cases, Chrome resolves `snowch-labs.github.io` to
 a local HTTPS server with a throwaway certificate. That server answers
@@ -319,11 +339,15 @@ only during capture and are not served.
 The snapshot is a new binary. It needs its own licensing review before
 any release. It holds the guest's memory after boot, including TinyCC in
 `/tmp/tiny`, its helper library `/tmp/tiny/libtcc1.a` and its headers in
-`/tmp/tiny/include`, the session helper in `/tmp/session`, and glibc
-headers that the test compile read. A `warm-gcc` capture also holds, in
+`/tmp/tiny/include`, the session helper in `/tmp/session`, the terminal
+helper in `/tmp/lab-console/console`, and the glibc and Linux headers that
+the test compile and the helper's build read. The helper is this
+repository's `console.c`, built in the guest by that TinyCC and linked
+with the guest's glibc start-up files, `crt1.o`, `crti.o` and `crtn.o`. It
+uses the guest's C library at run time. A `warm-gcc` capture also holds, in
 the guest's page cache, the GCC, binutils and glibc files that the
-throwaway build read. All of these are guest components already, so the
-snapshot's component list does not change. The capture removes its
+throwaway build read. These files and headers are guest components
+already. The terminal helper has its own row in `release/components.json`. The capture removes its
 copies from the 9p host folder before it saves the state; "The state
 scan" above says what that proves. Freed guest pages may still hold old
 bytes. Two captures are not byte for byte the same. The capture report says

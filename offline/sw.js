@@ -56,6 +56,20 @@ async function keeping() {
   return !mark || (await mark.json().catch(() => ({}))).on !== false;
 }
 
+// The notices are 6.7 MB, which the first start and build do not need. So a
+// first visit holds its files in memory until the frame says that nothing
+// runs (CALM), or CALM_MS after the first file. Then the notices are kept,
+// and then the files. A learner who leaves before that keeps what was held:
+// the frame says it as the page goes.
+const CALM = 'runtime-calm', CALM_MS = 180000;
+let calm = null, settled;
+const calmed = new Promise((resolve) => { settled = resolve; });
+self.addEventListener('message', (event) => { if (event.data?.type === CALM) settled(); });
+function untilCalm() {
+  calm ??= setTimeout(settled, CALM_MS);
+  return calmed;
+}
+
 // Fetch one file whole, with time limits and retries: STALL_MS without a
 // byte ends a try. Resolves to a response made of the bytes, or to the
 // server's own answer when that is a definite failure. A web page in place
@@ -187,6 +201,11 @@ async function sealed(cache) {
 async function keep(url, response) {
   try {
     if (!await keeping()) return false;
+    if (!await caches.match(MANIFEST, {cacheName: CACHE})) {
+      await untilCalm();
+      // The learner may have turned keeping off in the meantime.
+      if (!await keeping()) return false;
+    }
     const entry = (await manifest()).map.get(url);
     if (!entry) return false;
     const cache = await caches.open(CACHE);
@@ -242,7 +261,9 @@ async function answer(event, request, url) {
   // cacheName does not create the cache, so a visitor who keeps nothing has none.
   // It fails when the browser has come to block storage: then nothing is kept.
   const saved = await self.caches.match(path, {cacheName: CACHE}).catch(() => null);
-  if (saved) return saved;
+  // `reload` is a second try: the kept copy was not the right file. The answer
+  // takes its place.
+  if (saved && request.cache !== 'reload') return saved;
   let response;
   try {
     // A script is small and is read whole. Everything else streams through: the

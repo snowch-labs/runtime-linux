@@ -51,6 +51,7 @@ const NAME = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,24}$/;
 const KNOWN = {
   'translationproject.org': 'coreutils --help text ("Report any translation bugs to ...")',
   'www.language': 'a compression dictionary of web text in a guest library, next to "javascript"',
+  'lore.kernel.org': 'a comment in /usr/include/asm-generic/bitsperlong.h, which building the terminal helper reads',
 };
 
 function expand(gz) {

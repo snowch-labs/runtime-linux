@@ -127,6 +127,13 @@ class RealPolicy(unittest.TestCase):
             self.assertIn(header, library)
         self.assertIn('not linked into a combine executable', library)
         self.assertIn('plain GPL-2.0-or-later', library)
+        helper = rows['terminal-helper']
+        self.assertEqual((helper['files'], helper['licences']), (['prepared.gz'], ['MIT', 'LGPL-2.1-or-later']))
+        self.assertIn('runtime-linux-source.tar.gz', helper['source'])
+        for name in ('crt1.o', 'crti.o', 'crtn.o'):
+            self.assertIn(name, helper['statement'])
+        # tools/capture/verify.cjs checks this on the captured bytes.
+        self.assertIn('nothing from it is in the helper', helper['statement'])
         self.assertIn('course-and-lab-shared', rows['runtime-modules']['statement'])
         self.assertIn('three-line directions comment', rows['runtime-modules']['statement'])
         self.assertIn('offline-manifest.json, which the build writes', rows['runtime-modules']['statement'])

@@ -71,20 +71,28 @@ function env(over = {}) {
   const events = [], missing = [];
   // As guest.mjs: close() ends a waiting run with "Stopped".
   let stopRun = null;
-  const guest = {run: async (script) => script === 'hang' ? new Promise((_, no) => { stopRun = no; }) :
+  const ran = [], interrupts = [];
+  const guest = {interrupt: async (options) => { interrupts.push(options); stopRun?.end(); return {interrupted: true, ended: true}; },
+    run: async (script, input, options) => ran.push([script, input, options]) && over.guestRun ? over.guestRun(script, input, options) :
+      script === 'loop' ? new Promise((yes, no) => { stopRun = Object.assign(no, {end: () => yes({status: 130, interrupted: true})}); }) :
+      script === 'hang' ? new Promise((_, no) => { stopRun = no; }) :
     ({status: 0, expired: false, out: 'ran ' + script, err: ''}),
   close: async () => { closed++; stopRun?.(Error('Stopped')); }};
   const vm = {v86: {cpu: {memory_size: [256 * 1024 * 1024], wasm_memory: {buffer: {byteLength: 300 * 1024 * 1024}}}}};
-  const t = {s, caches, events, missing, online: true, get launched() { return launched; }, get closed() { return closed; },
+  const t = {s, caches, events, missing, ran, interrupts, online: true, get launched() { return launched; }, get closed() { return closed; },
     fail: (e) => fail(e)};
   t.env = {
     base: BASE, version: VERSION, runtime: 'runtime-linux', caches, fetcher: s.fetcher,
     activated: () => over.activated ?? true, storage: {persist: async () => false,
       estimate: async () => ({usage: 1, quota: 2}), persisted: async () => false},
     emit: (e) => events.push(e), missing: () => missing.slice(), online: () => t.online,
-    importRuntime: async () => ({launch: async (signal, onFail) => {
+    importConsole: async (need) => { t.needs = need; return {createConsole: over.createConsole, source: 'console source'}; },
+    importRuntime: async () => ({launch: async (signal, onFail, options) => {
       launched++;
+      t.launchOptions = options;
+      t.launchSignal = signal;
       fail = onFail;
+      await over.launching?.(signal);
       if (over.fallback) onFail(Error('restore failed'));
       if (over.launchError) {
         missing.push(...(over.launchMissing ?? []));
@@ -116,7 +124,8 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   const {caches, env: e, s} = env();
   const commands = frame.commands(e);
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-linux', version: VERSION, base: BASE, saved: 'none',
-    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc, sets: {}, storage: 'ok'});
+    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc, sets: {}, storage: 'ok',
+    features: ['console', 'interrupt', 'network']});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);
@@ -281,7 +290,8 @@ function basic(body, init) {
 // httpCache: what the browser's HTTP cache holds (cache: 'force-cache'), as
 // names, or as names and contents. blocked: the browser blocks storage.
 // The worker's own waits run a thousand times faster.
-function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, httpCache = ['frame.html', 'frame.mjs'], blocked = false} = {}) {
+function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, httpCache = ['frame.html', 'frame.mjs'], calm = true,
+  blocked = false} = {}) {
   const listeners = {};
   const toNetwork = [], posted = [], waits = [], fromHttpCache = [];
   const manifest = bytes(manifestOf(files));
@@ -316,9 +326,9 @@ function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, h
     },
   });
   const settle = async () => { while (waits.length) await waits.shift(); };
-  async function request(url, {method = 'GET', headers = {}, clientId = 'frame', destination = ''} = {}) {
+  async function request(url, {method = 'GET', headers = {}, clientId = 'frame', destination = '', cache = 'default'} = {}) {
     let answered = null;
-    const asked = new Request(url, {method, headers});
+    const asked = new Request(url, {method, headers, cache});
     Object.defineProperty(asked, 'destination', {value: destination});
     listeners.fetch({request: asked, clientId,
       respondWith: (p) => { answered = p; }, waitUntil: (p) => waits.push(p)});
@@ -330,7 +340,10 @@ function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, h
     }
   }
   const cache = () => caches.all.get(frame.cacheName(BASE));
-  return {listeners, request, toNetwork, fromHttpCache, posted, caches, cache};
+  // The frame's word that nothing starts or runs.
+  const rest = () => listeners.message({data: {type: 'runtime-calm'}});
+  if (calm) rest();
+  return {listeners, rest, request, toNetwork, fromHttpCache, posted, caches, cache};
 }
 
 test('the worker answers from the cache in its scope and nothing else', async () => {
@@ -373,6 +386,58 @@ test('the worker keeps what the runtime fetches when it matches the manifest', a
   await w.request(BASE + 'other.bin');
   assert.equal(cache.map.has(BASE + 'loader.mjs'), false);
   assert.equal(cache.map.has(BASE + 'other.bin'), false);
+});
+
+test('a first visit fetches the notices only when the frame is calm, and then keeps them first', async () => {
+  const w = worker({calm: false});
+  const first = w.request(BASE + 'runtime.mjs'), second = w.request(BASE + 'loader.mjs');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(w.toNetwork.sort(), [BASE + 'loader.mjs', BASE + 'runtime.mjs'], 'only what the start asked for');
+  assert.equal(w.cache(), undefined);
+  w.rest();
+  await Promise.all([first, second]);
+  const kept = [...w.cache().map.keys()].map((url) => url.slice(BASE.length));
+  const files = ['runtime.mjs', 'loader.mjs'].map((n) => kept.indexOf(n));
+  assert.ok(files.every((at) => at > kept.indexOf(frame.MANIFEST)), kept.join());
+  assert.ok(NOTICES.every((n) => kept.includes(n) && kept.indexOf(n) < kept.indexOf(frame.MANIFEST)), kept.join());
+  // A frame that never says so: the worker does not wait for ever.
+  const silent = worker({calm: false});
+  await silent.request(BASE + 'runtime.mjs');
+  assert.ok(silent.cache().map.has(BASE + 'runtime.mjs'));
+  // Turned off while the files were held: nothing is kept.
+  const caches = new FakeCaches();
+  const off = worker({caches, calm: false});
+  const held = off.request(BASE + 'runtime.mjs');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await frame.commands({...env().env, caches}).keep({on: false});
+  off.rest();
+  await held;
+  assert.equal(off.cache(), undefined);
+  assert.equal(off.toNetwork.length, 1);
+});
+
+test('the frame says it is calm after the start and the first build, not between them', async (t) => {
+  let calm = 0;
+  const e = env();
+  const commands = frame.commands({...e.env, calm: () => calm++});
+  t.mock.timers.enable({apis: ['setTimeout']});
+  await commands.start();
+  t.mock.timers.tick(frame.CALM_MS - 1);
+  assert.equal(calm, 0);
+  const run = commands.run({script: 'hang'});
+  t.mock.timers.tick(frame.CALM_MS * 10);
+  assert.equal(calm, 0, 'a build is under way');
+  e.fail(Error('boom'));
+  await Promise.resolve();
+  t.mock.timers.runAll();
+  t.mock.timers.reset();
+  await assert.rejects(run);
+  const again = env();
+  const more = frame.commands({...again.env, calm: () => calm++});
+  await more.start();
+  await more.run({script: 'x'});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calm, 0);
 });
 
 test('the worker keeps nothing that differs, and nothing when keeping is off', async () => {
@@ -898,6 +963,151 @@ test('the worker tries a script and its notices again, and lets the loader\'s re
   const down = worker({net: async () => { throw TypeError('network'); }, onLine: false});
   await assert.rejects(down.request(BASE + 'runtime.mjs', {destination: 'script'}), /network/);
   assert.equal(down.toNetwork.filter((u) => u.endsWith('/runtime.mjs')).length, 2);
+});
+
+test('the network\'s state goes to the page, and a file that never came gives its own reason', async () => {
+  const t = env();
+  const commands = frame.commands(t.env);
+  await commands.start();
+  t.launchOptions.network({state: 'waiting', path: 'c-dev/7.bin'});
+  t.launchOptions.network({state: 'ok'});
+  assert.deepEqual(t.events, [{event: 'network', state: 'waiting', path: 'c-dev/7.bin'}, {event: 'network', state: 'ok'}]);
+  t.events.length = 0;
+  const run = commands.run({script: 'hang'});
+  const lost = Object.assign(Error('The network did not deliver c-dev/7.bin'), {network: true, path: 'c-dev/7.bin'});
+  t.fail(lost);
+  await assert.rejects(run, {code: 'network', message: /did not deliver a file that it needs \(c-dev\/7\.bin\)/});
+  assert.deepEqual(t.events.map((e) => [e.event, e.code, e.detail.missing]), [['crash', 'network', ['c-dev/7.bin']]]);
+  // Offline, or when the worker named the file, the older words stay.
+  assert.equal(frame.crashed(lost, [], false).code, 'offline-missing');
+  assert.equal(frame.crashed(lost, ['c-dev/7.bin'], true).code, 'offline-missing');
+  // The same during a start.
+  const starting = env({launchError: lost});
+  await assert.rejects(frame.commands(starting.env).start(), {code: 'network'});
+  assert.equal(starting.events[0].code, 'network');
+});
+
+test('Ctrl+C goes to the running script, else to the program on the terminal', async () => {
+  const calls = [];
+  let state = 'wait';
+  const createConsole = (options) => {
+    calls.push(['create', options.built, options.compile('a.c', 'a')]);
+    const method = (name) => async (args) => {
+      calls.push([name, args]);
+      await options.guest.run(name + ' script', '', name === 'check' ? {signals: true} : undefined);
+      return {state, status: 0, ms: 1, out: ''};
+    };
+    return Object.fromEntries(['open', 'type', 'more', 'end', 'close', 'check', 'interrupt'].map((n) => [n, method(n)]));
+  };
+  const t = env({createConsole});
+  const commands = frame.commands(t.env);
+  await assert.rejects(commands.open({}), {code: 'not-started'});
+  assert.deepEqual(await commands.interrupt(), {interrupted: false, ended: true}, 'before a start');
+  await commands.start();
+  assert.deepEqual(await commands.interrupt(), {interrupted: false, ended: true}, 'nothing runs');
+  // A script.
+  const run = commands.run({script: 'loop', interrupt: true});
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(await commands.interrupt({force: false}), {interrupted: true, ended: true});
+  assert.equal((await run).status, 130);
+  assert.deepEqual(t.interrupts, [{force: false}]);
+  assert.deepEqual(t.ran.at(-1), ['loop', '', {signals: true}]);
+  await commands.run({script: 'x'});
+  assert.deepEqual(t.ran.at(-1), ['x', '', {signals: false}], 'an old page\'s run is as before');
+  // A program on the terminal.
+  assert.equal((await commands.open({directory: '/tmp/a'})).state, 'wait');
+  assert.deepEqual(calls[0], ['create', true, 'gcc -std=gnu17 -O1 -o a a.c']);
+  assert.deepEqual(t.needs, {source: false}, 'the snapshot holds the guest part');
+  assert.deepEqual(await commands.interrupt(), {interrupted: true, ended: false, answer: {state: 'wait', status: 0, ms: 1, out: ''}});
+  state = 'exit';
+  assert.equal((await commands.interrupt()).ended, true);
+  assert.equal((await commands.interrupt()).interrupted, false, 'it has ended');
+  assert.equal(t.interrupts.length, 1);
+  // Commands take turns with run(), and one that is under way when Linux stops ends with the reason.
+  const slow = commands.run({script: 'hang'});
+  const typed = commands.type({line: '1'});
+  t.fail(Error('boom'));
+  await assert.rejects(slow, {code: 'crash'});
+  await assert.rejects(typed, {code: 'crash'});
+  await assert.rejects(commands.more(), {code: 'not-started'});
+});
+
+test('Ctrl+C during a check goes to the check, not to an open program', async () => {
+  let release;
+  const createConsole = ({guest}) => ({
+    open: async () => ({state: 'run'}),
+    check: async () => { await guest.run('check', '', {signals: true}); return []; }});
+  const t = env({createConsole, guestRun: (script) => script === 'check' ? new Promise((resolve) => { release = resolve; }) : {status: 0}});
+  const commands = frame.commands(t.env);
+  await commands.start();
+  await commands.open({});
+  const check = commands.check({sets: []});
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await commands.interrupt();
+  assert.deepEqual(t.interrupts, [{force: true}]);
+  release({status: 0});
+  assert.deepEqual(await check, []);
+});
+
+test('stop ends a start that is under way, and another start works', async () => {
+  let go;
+  const wait = new Promise((resolve) => { go = resolve; });
+  // Both a launch that ends at once when it is stopped, and one that comes through all the same.
+  for (const launching of [
+    (signal) => new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason))),
+    () => wait]) {
+    const ends = launching.length === 1;
+    let first = true;
+    const t = env({launching: (signal) => first ? launching(signal) : undefined});
+    const commands = frame.commands(t.env);
+    const start = commands.start();
+    assert.equal(commands.start(), start, 'a second request joins the first');
+    while (!t.launched) await new Promise((resolve) => setTimeout(resolve, 1));
+    assert.deepEqual(await commands.stop(), {stopped: true});
+    await assert.rejects(start, {code: 'stopped'});
+    assert.equal(t.launchSignal.aborted, true);
+    assert.deepEqual(await commands.stop(), {stopped: false});
+    await assert.rejects(commands.run({script: 'x'}), {code: 'not-started'});
+    t.launchOptions.network({state: 'waiting', path: 'x'});
+    first = false;
+    assert.equal((await commands.start()).restored, true);
+    if (!ends) go();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(t.closed, ends ? 0 : 1, 'the Linux that nobody wants is closed');
+    assert.equal((await commands.run({script: 'x'})).out, 'ran x', 'the new one stays');
+    assert.equal(t.launched, 2);
+    assert.deepEqual(t.events, []);
+  }
+});
+
+test('the frame does not say it is calm when one of two commands has ended', async (t) => {
+  let calm = 0;
+  const e = env({guestRun: (script) => script === 'long' ? new Promise(() => {}) : {status: 0}});
+  const commands = frame.commands({...e.env, calm: () => calm++});
+  await commands.start();
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const short = commands.run({script: 'short'});
+  commands.run({script: 'long'}).catch(() => {});
+  await short;
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(frame.CALM_MS * 2);
+  assert.equal(calm, 0);
+});
+
+test('a start does without the files that only typed input needs', async () => {
+  const s = site();
+  const fetcher = async (url, init) => /console\.(c|mjs)$/.test(url) ? new Response('', {status: 503}) : s.fetcher(url, init);
+  assert.equal(await frame.loadRuntime(BASE, {fetcher, load: async () => 'module', sleep: noSleep}), 'module');
+});
+
+test('a second try for a wrong kept file goes to the network, and repairs the copy', async () => {
+  const w = worker();
+  await w.request(BASE + 'runtime.mjs');
+  const url = BASE + 'runtime.mjs';
+  await w.cache().put(url, new Response('damaged'));
+  assert.equal(await w.request(url), 'damaged');
+  assert.equal(await w.request(url, {cache: 'reload'}), 'module runtime.mjs');
+  assert.equal(await w.request(url), 'module runtime.mjs');
 });
 
 // A browser that blocks storage: every use of the caches fails.

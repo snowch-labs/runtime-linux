@@ -7,50 +7,203 @@
 // - tryPrepared() gives up after STALL_MS with no progress, or LIMIT_MS in
 //   all, instead of 15 seconds in all. create() takes a progress callback.
 // - An optional pack that cannot be fetched at all counts as absent.
+// Changed in v0.2.0-rc.3:
+// - Every file has a time limit without a byte and is tried again (receive).
+//   A file that still does not come ends the launch with an error that has
+//   network: true, and the page hears about the wait (watchNetwork).
 import * as profile from './profile-data.mjs';
 const {inventory, packs} = profile;
 export const profileVersion = 1;
 
-// Bound the decoded body, including responses without a trustworthy Content-Length.
-// progress, when given, is called with each chunk's length as it arrives.
-// An optional file that cannot be fetched at all, as when it was not saved
-// for offline use and the network is down, counts as absent.
-async function receive(url, size, signal, optional = false, progress) {
-  let response;
+// How a download is tried. TRY_MS without a byte ends a try; the next one
+// starts again from the beginning. A file gives up after TRIES tries, or when
+// neither it nor any other file has had a byte for QUIET_MS. So a file that
+// keeps moving is never cut off, however slow it is, and a network that has
+// stopped is noticed in about QUIET_MS + TRY_MS, also when a start needs one
+// file after another. After NOTICE_MS without a byte the page is told.
+export const TRY_MS = 15000, QUIET_MS = 60000, TRIES = 6, NOTICE_MS = 5000;
+// Answers worth another try: the server may be busy or being changed. BUSY_MS
+// is the longest wait after one that asks for a pause (429).
+const AGAIN = [408,429,500,502,503,504], BUSY_MS = 10000;
+
+// A file's path in the version folder, for a message.
+const short = url => /(?:^|\/)((?:(?:base|c-dev|packs)\/)?[^/]*)$/.exec(url.pathname)[1];
+
+// What the page is told when a file does not come: {network: true, path}.
+const lost = (url, reason) => Object.assign(Error('The network did not deliver ' + short(url) + ' (' + reason + ')'),
+  {network:true, path:short(url)});
+
+// One launch's view of the network, shared by every file it fetches.
+// report({state: 'waiting' or 'ok', path}) hears when files stop coming and
+// when they come again.
+export function watchNetwork(report = () => {}) {
+  const late = new Set();
+  let open = 0, since = 0, failed = false, told = false;
+  // Every 'waiting' is followed by an 'ok', or by a failure that ends Linux.
+  // A snapshot that did not come ends nothing: the 'ok' then waits for the
+  // first bytes of the normal boot.
+  const settle = () => {
+    if (!told || late.size || failed) return;
+    told = false;
+    report({state:'ok'});
+  };
+  return {
+    // The first needed file that did not come.
+    failure: null,
+    begin() { if (open++ === 0 && !failed) since = Date.now(); },
+    // A file that ends is not late any more. One that is needed and was given
+    // up is followed by a failure, so it says no 'ok'.
+    end(url) {
+      open--;
+      late.delete(url.href);
+      settle();
+    },
+    // Bytes of any file show that the network works.
+    moved() { since = Date.now(); failed = false; settle(); },
+    failed(error) { failed = true; this.failure ??= error; },
+    quiet: () => Date.now() - since,
+    late(url) {
+      late.add(url.href);
+      if (told) return;
+      told = true;
+      report({state:'waiting', path:short(url)});
+    },
+    came(url) { late.delete(url.href); settle(); },
+  };
+}
+
+// Wait, unless the launch ends first.
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const end = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', end); resolve(); }, ms);
+    signal.addEventListener('abort', end, {once:true});
+  });
+}
+
+// One try. Resolves to {data}, {absent: status} or {again: reason, status,
+// wrong}. Bounds the decoded body, including responses without a trustworthy
+// Content-Length. wrong: another file came with status 200, as from the
+// sign-in page of a Wi-Fi network. fresh: ask the network, not a kept copy.
+async function once(url, size, pin, signal, optional, fresh, moved, late) {
+  const attempt = new AbortController();
+  const cancel = () => attempt.abort(signal.reason);
+  signal.addEventListener('abort', cancel, {once:true});
+  let timer, notice, stop;
+  const stalled = new Promise((_, reject) => { stop = reject; });
+  stalled.catch(() => {});
+  const alive = () => {
+    clearTimeout(timer);
+    clearTimeout(notice);
+    notice = setTimeout(late, NOTICE_MS);
+    timer = setTimeout(() => {
+      stop(Object.assign(Error('no data for ' + TRY_MS / 1000 + ' seconds'), {stalled:true}));
+      attempt.abort();
+    }, TRY_MS);
+  };
+  const ended = new Promise((_, reject) =>
+    attempt.signal.addEventListener('abort', () => reject(attempt.signal.reason), {once:true}));
+  ended.catch(() => {});
+  const live = promise => Promise.race([promise, stalled, ended]);
+  let reader;
+  alive();
   try {
-    response = await fetch(url, {
-      signal, redirect:'manual', credentials:'same-origin', cache:'no-store',
-    });
-  } catch (error) {
-    if (optional && !signal.aborted && error?.name === 'TypeError') return null;
-    throw error;
-  }
-  if (response.redirected || response.status !== 200) {
-    await response.body?.cancel().catch(() => {});
-    if (optional && !response.redirected && [404,408,429,502,503,504].includes(response.status)) {
-      return null;
+    let response;
+    try {
+      response = await live(fetch(url, {
+        signal:attempt.signal, redirect:'manual', credentials:'same-origin', cache:fresh ? 'reload' : 'no-store',
+      }));
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error?.stalled || error?.name === 'TypeError') return {again:error.message};
+      throw error;
     }
-    throw Error('Unexpected runtime response ' + response.status);
-  }
-  if (!response.body) throw Error('Missing runtime response');
-  const reader = response.body.getReader();
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  try {
+    if (response.redirected || response.status !== 200) {
+      response.body?.cancel().catch(() => {});
+      if (!response.redirected && optional && response.status === 404) return {absent:404};
+      if (!response.redirected && AGAIN.includes(response.status))
+        return {again:'status ' + response.status, status:response.status};
+      // Another answer in its place, such as a 404, will not get better in a
+      // minute. It is still the file that did not come, not the program.
+      throw lost(url, 'Unexpected runtime response ' + response.status);
+    }
+    if (!response.body) throw Error('Missing runtime response');
+    reader = response.body.getReader();
+    const bytes = new Uint8Array(size);
+    let offset = 0;
     while (true) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      if (value.length > size - offset) throw Error('Oversized runtime response');
-      bytes.set(value, offset);
-      offset += value.length;
-      progress?.(value.length);
+      let part;
+      try {
+        part = await live(reader.read());
+      } catch (error) {
+        signal.throwIfAborted();
+        return {again:String(error?.message || error)};
+      }
+      if (part.done) break;
+      if (part.value.length > size - offset) return {again:'Oversized runtime response', wrong:true};
+      bytes.set(part.value, offset);
+      offset += part.value.length;
+      alive();
+      moved(part.value.length, offset);
+    }
+    clearTimeout(timer);
+    clearTimeout(notice);
+    if (offset !== size) return {again:'Truncated runtime response', wrong:true};
+    if (!await matches(bytes, pin)) return {again:'Block SHA-256 mismatch', wrong:true};
+    signal.throwIfAborted();
+    return {data:bytes.buffer};
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(notice);
+    signal.removeEventListener('abort', cancel);
+    reader?.cancel().catch(() => {});
+  }
+}
+
+// Fetch one file whole and check it against its SHA-256, pin. progress, when given, is called with each chunk's
+// length as it arrives, and with 0 at the start of each try and each wait:
+// this function has its own limits, so a caller's limit must not cut a try
+// short. An optional file that cannot be fetched counts as absent, after
+// two tries: nothing depends on it. A wrong file is asked for once more, past
+// any copy kept in the browser, and the worker (offline/sw.js) then keeps the
+// right one in its place.
+async function receive(url, size, pin, signal, optional = false, progress, watch = watchNetwork()) {
+  const tries = optional ? 2 : TRIES;
+  let last = Date.now(), furthest = 0, wrong = 0;
+  const moved = (count, offset) => {
+    // Only bytes past the furthest point so far count as moving: a file cut
+    // off at the same place each time must not go on for ever.
+    if (offset > furthest) {
+      furthest = offset;
+      last = Date.now();
+      watch.moved();
+      watch.came(url);
+    }
+    progress?.(count);
+  };
+  signal.throwIfAborted();
+  watch.begin();
+  try {
+    for (let n = 1; ; n++) {
+      progress?.(0);
+      const got = await once(url, size, pin, signal, optional, wrong > 0, moved, () => watch.late(url));
+      if (got.data) return got.data;
+      if (got.absent) return null;
+      if (got.wrong) wrong++;
+      const offline = globalThis.navigator?.onLine === false;
+      if (n >= tries || wrong > 1 || Date.now() - last >= QUIET_MS || watch.quiet() >= QUIET_MS || (offline && n > 1)) {
+        if (optional) return null;
+        const error = lost(url, got.again);
+        watch.failed(error);
+        throw error;
+      }
+      if (!optional) watch.late(url);
+      progress?.(0);
+      await pause(got.status === 429 ? Math.min(5000 * n, BUSY_MS) : Math.min(500 * 2 ** (n - 1), 8000), signal);
     }
   } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
+    watch.end(url);
   }
-  if (offset !== size) throw Error('Truncated runtime response');
-  return bytes.buffer;
 }
 
 export function bootProfile(name, root, onError, options = {}) {
@@ -58,7 +211,7 @@ export function bootProfile(name, root, onError, options = {}) {
 }
 
 // Only the verified restore path can supply initial state.
-async function create(name, root, onError, {signal: owner, compilerEvents = false, initramfs, progress}, prepared) {
+async function create(name, root, onError, {signal: owner, compilerEvents = false, initramfs, progress, watch = watchNetwork()}, prepared) {
   if (!['c-dev'].includes(name) || typeof onError !== 'function') throw Error('Invalid boot request');
   if (typeof compilerEvents !== 'boolean') throw Error('Invalid compiler capability');
   if (progress !== undefined && typeof progress !== 'function') throw Error('Invalid progress callback');
@@ -86,8 +239,7 @@ async function create(name, root, onError, {signal: owner, compilerEvents = fals
     try { stop(); } finally { onError(error); }
   }
   async function read(path, pin, size) {
-    const data = await receive(path, size, signal, false, progress);
-    await check(data, pin);
+    const data = await receive(path, size, pin, signal, false, progress, watch);
     signal.throwIfAborted();
     return data;
   }
@@ -150,7 +302,7 @@ async function create(name, root, onError, {signal: owner, compilerEvents = fals
     }
     async function install(spec) {
       if (typeof DecompressionStream === 'undefined') return;
-      const body = await receive(new URL(spec.path, url), spec.bytes, signal, true, progress);
+      const body = await receive(new URL(spec.path, url), spec.bytes, spec.sha256, signal, true, progress, watch);
       if (body === null) return; // Missing optional bundle uses verified demand reads.
       const blocks = await unpack(body, spec, manifest);
       signal.throwIfAborted();
@@ -210,10 +362,12 @@ async function create(name, root, onError, {signal: owner, compilerEvents = fals
   }
 }
 
-async function check(bytes,pin) {
+async function matches(bytes,pin) {
   const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
-  if(Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('')!==pin)
-    throw Error('Block SHA-256 mismatch');
+  return Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('')===pin;
+}
+async function check(bytes,pin) {
+  if(!await matches(bytes,pin)) throw Error('Block SHA-256 mismatch');
 }
 
 async function unpack(body,spec,m) {
@@ -286,14 +440,15 @@ export async function inflateState(body, raw) {
 }
 
 // The restore gives up, and the caller boots normally, when no byte of a
-// runtime file has arrived and no restore step has finished for STALL_MS,
-// or when the whole restore takes longer than LIMIT_MS. So a slow but
-// steady network still restores, and a stalled one falls back.
-export const STALL_MS = 15000, LIMIT_MS = 600000;
+// runtime file has arrived, no try at one has started and no restore step has
+// finished for STALL_MS, or when the whole restore takes longer than LIMIT_MS.
+// STALL_MS is longer than a try and than a wait between tries, so receive()
+// decides when the network has failed. A slow but steady network still restores.
+export const STALL_MS = 20000, LIMIT_MS = 600000;
 
 // Pins come from the trusted local capture, never from a fetched sidecar or URL.
 // The VM stays private until guest initialization acknowledges this launch.
-export async function tryPrepared(root, onError, owner, spec, initialize, image) {
+export async function tryPrepared(root, onError, owner, spec, initialize, image, watch = watchNetwork()) {
   owner.throwIfAborted();
   const attempt = new AbortController();
   const cancel = () => attempt.abort();
@@ -309,6 +464,7 @@ export async function tryPrepared(root, onError, owner, spec, initialize, image)
   };
   progress();
   let vm, admitted = false;
+  const state = new URL(spec.encoding === 'raw' ? 'prepared.bin' : 'prepared.gz',new URL(root,document.baseURI));
   const aborted = new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
   async function restore() {
     const directory = new URL(root,document.baseURI);
@@ -326,19 +482,18 @@ export async function tryPrepared(root, onError, owner, spec, initialize, image)
     if (raw ? spec.bytes !== spec.raw : ![undefined,'gzip'].includes(spec.encoding))
       throw Error('Invalid snapshot format');
     const loadState = async () => {
-      const body = await receive(new URL(raw ? 'prepared.bin' : 'prepared.gz',directory),spec.bytes,signal,
-        false,progress);
-      await check(body,spec.sha256);
+      const body = await receive(state,spec.bytes,spec.sha256,signal,
+        false,progress,watch);
       signal.throwIfAborted();
-      const state = raw ? body : await inflateState(body,spec.raw);
+      const bytes = raw ? body : await inflateState(body,spec.raw);
       progress();
-      return state;
+      return bytes;
     };
     // In parallel mode create starts the state read alongside its verified machine files.
     // Promise.all must complete before any emulator code runs.
-    const state = spec.parallel === true ? null : await loadState();
+    const ready = spec.parallel === true ? null : await loadState();
     vm = await create('c-dev',root,error=>admitted ? onError(error) : cancel(),
-      {signal,compilerEvents:true,progress},state ? () => state : loadState);
+      {signal,compilerEvents:true,progress,watch},ready ? () => ready : loadState);
     progress();
     await Promise.race([vm.loaded,aborted]);
     signal.throwIfAborted();
@@ -358,6 +513,9 @@ export async function tryPrepared(root, onError, owner, spec, initialize, image)
     // Cancellation synchronously detaches the guest even if emulator cleanup stalls.
     vm?.destroy()?.catch(()=>{});
     owner.throwIfAborted();
+    // A normal boot does without the snapshot, but not without the other
+    // files. So it would only wait for the same file again.
+    if (watch.failure && watch.failure.path !== short(state)) throw watch.failure;
     return null;
   } finally {
     settled = true;

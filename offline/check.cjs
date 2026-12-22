@@ -112,7 +112,8 @@ async function settled(page) {
     const reply = (await page.evaluate(talk, [["usage", {}]])).usage;
     if (!reply.ok) throw Error(JSON.stringify(reply));
     const usage = reply.result;
-    if (usage.kept.files === last) return usage;
+    // A first visit keeps nothing until the frame has been calm for a while.
+    if (usage.kept.files && usage.kept.files === last) return usage;
     last = usage.kept.files;
     await page.waitForTimeout(1000);
   }
@@ -133,6 +134,12 @@ const make = ['run', {script: 'mkdir -p /tmp/mk && cd /tmp/mk && printf \'all:\\
 // plugin setting these load libLLVM, which is in the Clang add-on.
 const ar = ['run', {script: 'cd /tmp && gcc -c -x c -o add.o - && ar rcs libadd.a add.o && ranlib libadd.a && ' +
   'nm libadd.a', input: 'int add(int a, int b) { return a + b; }\n'}, 'ar'];
+
+// Type into a program, stop it with Ctrl+C, and run it on one input set.
+const typed = [['run', {script: 'mkdir -p /tmp/ask && cd /tmp/ask && gcc -x c -o program -',
+  input: '#include <stdio.h>\nint main(void) { int n; while (printf("N: "), scanf("%d", &n) == 1) printf("got %d\\n", n); }\n'},
+'build'], ['open', {directory: '/tmp/ask', seconds: 10}], ['type', {line: '5'}], ['interrupt', {}],
+['check', {directory: '/tmp/ask', seconds: 10, sets: [{lines: ['1'], end: true}]}]];
 
 async function main([site, version]) {
   assert.ok(site && version, 'Usage: check.cjs SITE VERSION');
@@ -196,9 +203,11 @@ async function main([site, version]) {
     assert.equal(offline.gdb.code, 'offline-missing', JSON.stringify(offline.gdb));
     assert.match(offline.gdb.error, /not on this device/);
     assert.equal(offline.after.code, 'not-started');
-    assert.equal(offline.events.length, 1);
-    assert.equal(offline.events[0].event, 'crash');
-    report.offline = {gdb: offline.gdb.error, event: offline.events[0].code, refused: state.refused};
+    // First that the file is late, then that Linux stopped.
+    const stopped = offline.events.filter((e) => e.event === 'crash');
+    assert.equal(stopped.length, 1);
+    assert.deepEqual([offline.events[0].event, offline.events[0].state], ['network', 'waiting']);
+    report.offline = {gdb: offline.gdb.error, event: stopped[0].code, refused: state.refused};
 
     // 4. The full save through the button, a resume, and a start from the
     // saved copy with every request refused.
@@ -222,7 +231,18 @@ async function main([site, version]) {
 
     state.online = false;
     await page.reload();
-    report.saved = await page.evaluate(talk, [['hello', {}], ['start', {}], gcc]);
+    report.saved = await page.evaluate(talk, [['hello', {}], ['start', {}], gcc, ...typed]);
+    assert.deepEqual(report.saved.hello.result.features, ['console', 'interrupt', 'network']);
+    for (const [key, want] of Object.entries({open: ['wait', 0, 'N: '], type: ['wait', 0, 'got 5\nN: ']})) {
+      ok(report.saved[key]);
+      const {state: at, status, out} = report.saved[key].result;
+      assert.deepEqual([at, status, out], want);
+    }
+    ok(report.saved.interrupt);
+    const {interrupted, ended, answer} = report.saved.interrupt.result;
+    assert.deepEqual([interrupted, ended, answer.state, answer.status], [true, true, 'exit', 130]);
+    ok(report.saved.check);
+    assert.deepEqual(report.saved.check.result.map((r) => [r.state, r.turns]), [['exit', ['N: ', 'got 1\nN: ', '']]]);
     report.saved.controlled = await page.evaluate(() => !!navigator.serviceWorker.controller);
     report.saved.notices = await page.evaluate(async () => {
       const r = await fetch('index.html');
@@ -238,7 +258,7 @@ async function main([site, version]) {
     ok(report.saved.start);
     assert.deepEqual(report.saved.notices, {status: 200, heading: true});
     assert.deepEqual(report.saved.folder, {status: 200, heading: true});
-    assert.equal(report.saved.start.result.checked.modules, 6);
+    assert.equal(report.saved.start.result.checked.modules, 8);
     ok(report.saved.gcc);
     assert.equal(report.saved.gcc.result.out, 'sum 55\n');
     report.saved = {start: report.saved.start.result.restored, gcc: report.saved.gcc.result.out};
@@ -269,7 +289,7 @@ async function main([site, version]) {
       ran(off.ar, /^0+ T add$/m);
       assert.equal(off.gdb.code, 'offline-missing', JSON.stringify(off.gdb));
       assert.equal(off.gdb.detail.set, 'gdb');
-      assert.equal(off.events[0]?.detail?.set, 'gdb');
+      assert.equal(off.events.find((e) => e.event === 'crash')?.detail?.set, 'gdb');
       report.core.gdb = off.gdb.error;
       // A normal boot with core alone, as when the fast restore fails: the
       // snapshot is taken out of the saved copy. The packs are not saved, so
@@ -288,7 +308,9 @@ async function main([site, version]) {
       ran(normal.gcc, 'sum 55\n');
       ran(normal.ar, /^0+ T add$/m);
       ran(normal.make, 'made\n');
-      assert.deepEqual(normal.events, []);
+      // The missing snapshot is late once, and the page then hears that files
+      // come again. No event is left open.
+      assert.deepEqual(normal.events.map((e) => [e.event, e.state]), [['network', 'waiting'], ['network', 'ok']]);
       report.core.normal = {ms: Date.now() - started, fallback: normal.start.result.fallback};
       state.online = true;
       await fresh.reload();

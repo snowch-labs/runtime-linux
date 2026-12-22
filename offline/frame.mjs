@@ -295,7 +295,10 @@ export async function verify(base, manifest, cache) {
 // The modules a start imports. The loader checks the SHA-256 of every other
 // file it fetches against profile-data.mjs, so checking these against the
 // saved manifest before a start covers every file the start runs.
-export const START_MODULES = ['runtime.mjs', 'loader.mjs', 'profile-data.mjs', 'session.mjs', 'guest.mjs', 'ping.mjs'];
+export const START_MODULES = ['runtime.mjs', 'loader.mjs', 'profile-data.mjs', 'session.mjs', 'guest.mjs', 'ping.mjs',
+  'console.mjs', 'console.c'];
+// Of these, the ones that a start can do without: only typed input uses them.
+const LATER = ['console.mjs', 'console.c'];
 
 // Return the start modules whose saved bytes differ from the saved manifest.
 // A module the copy does not hold comes from the network, as any missing file.
@@ -360,6 +363,13 @@ export async function held(base, manifest, cache) {
 export const totals = (manifest) => ({files: manifest.files.length,
   bytes: manifest.files.reduce((sum, f) => sum + f.size, 0)});
 
+// What this frame can do beyond the first version's commands. A page uses a
+// command only when its name is here:
+// - console: type into a running program (open, type, more, end, close, check);
+// - interrupt: Ctrl+C (interrupt, and run with interrupt: true);
+// - network: the event {event: 'network', state, path} while files do not come.
+export const FEATURES = Object.freeze(['console', 'interrupt', 'network']);
+
 // Plain words for a runtime that stopped by itself after it started.
 // missing: the files the worker could not get, because the network failed.
 export function crashed(error, missing = [], online = true, where = () => null) {
@@ -377,8 +387,17 @@ export function crashed(error, missing = [], online = true, where = () => null) 
       error: 'Linux stopped. It needs a file that is not on this device' + which +
         ', and the network could not be reached. Connect to the internet, then start Linux again.'};
   }
+  // The loader's own mark: a file did not come, although it was tried again.
+  if (error?.network === true) {
+    return {code: 'network', detail: {missing: [error.path], cause},
+      error: 'Linux stopped. The network did not deliver a file that it needs (' + error.path + '). Check your ' +
+        'connection, then start Linux again.'};
+  }
   return {code: 'crash', detail: {cause}, error: 'Linux stopped unexpectedly (' + cause + '). Start Linux again.'};
 }
+
+// How long nothing must run before the worker keeps what it holds.
+export const CALM_MS = 3000;
 
 // How long a start with kept or saved files waits for status.json.
 export const STATUS_MS = 4000;
@@ -395,8 +414,8 @@ const BLOCKED = 'This browser does not let this page keep files. Linux works, bu
   'To save it, allow site data for this site, or leave the private window, then reload the page.';
 
 // The frame's commands. env: {base, version, runtime, caches, fetcher,
-// activated, importRuntime, worker, storage, emit, missing, online, settle}.
-// worker() says whether the worker that keeps files is there.
+// activated, importRuntime, importConsole, worker, storage, emit, missing,
+// online, settle}. worker() says whether the worker that keeps files is there.
 // activated() says whether the learner just acted. emit(event) sends an
 // event to every connected port. missing() lists the files the worker could
 // not get. settle() waits for late worker messages.
@@ -404,7 +423,26 @@ export function commands(env) {
   const {base, version} = env;
   const name = cacheName(base);
   const open = () => env.caches.open(name);
-  let running = null, queue = Promise.resolve();
+  let running = null, starting = null, queue = Promise.resolve(), busy = 0, still;
+  // Tell the worker when nothing starts or runs, so that the notices of a
+  // first visit do not compete with the first build. ms: a page often builds
+  // just after a start, and runs just after a build.
+  function calm(ms = CALM_MS) {
+    clearTimeout(still);
+    if (busy) return;
+    still = setTimeout(() => env.calm?.(), ms);
+    still.unref?.();
+  }
+  async function under(work) {
+    busy++;
+    clearTimeout(still);
+    try {
+      return await work();
+    } finally {
+      busy--;
+      calm();
+    }
+  }
   // Linux needs no storage. A browser may have none for this page, or block
   // it, as with cookies off or in some private windows. Then nothing is kept,
   // and a start goes on from the network.
@@ -481,6 +519,47 @@ export function commands(env) {
     if (running === current && !judged.start) await crash(new Refused('withdrawn',
       judged.notice || 'This version was withdrawn.', judged));
   }
+  // Run a script when the one before it has ended. signals: see guest.mjs.
+  // reach: whether an interrupt goes to this script, and not to the program
+  // that is open on a terminal.
+  function inTurn(script, input, {signals = false, reach = signals} = {}, current = running) {
+    // A command of a Linux that has just stopped by itself gets that reason.
+    if (current?.crashing) return current.ended;
+    if (!current || running !== current) return Promise.reject(new Refused('not-started', 'Start the runtime first.'));
+    const {guest, ended} = current;
+    // A crash stops the guest, which ends the run with "Stopped": give the
+    // crash's own reason instead.
+    const one = async () => {
+      current.reach = reach;
+      try {
+        return await guest.run(script, input, {signals});
+      } catch (error) {
+        if (current.crashing) await ended;
+        throw error;
+      } finally {
+        current.reach = false;
+      }
+    };
+    const job = under(() => queue.then(() => Promise.race([one(), ended])));
+    queue = job.catch(() => {});
+    return job;
+  }
+  // Typed input (console.mjs): one learner program on a terminal. Its commands
+  // take turns with run(), and end with a crash as a run does.
+  async function terminal(name, args = {}) {
+    if (!running) throw new Refused('not-started', 'Start the runtime first.');
+    const current = running;
+    current.console ??= env.importConsole({source: !current.restored}).then(({createConsole, source}) => createConsole({source,
+      guest: {run: (script, input, options) => inTurn(script, input, options, current)},
+      // The snapshot holds the guest part built. After a normal boot, which has
+      // no TinyCC, GCC builds it at the first program.
+      built: current.restored,
+      compile: (from, to) => 'gcc -std=gnu17 -O1 -o ' + to + ' ' + from}));
+    current.console.catch(() => { current.console = null; });
+    const answer = await (await current.console)[name](args);
+    if (name !== 'check') current.program = answer.state === 'wait' || answer.state === 'run';
+    return answer;
+  }
   // The plain-words report for a failure, once the worker's message about a
   // missing file has had a moment (env.settle) to arrive.
   async function explain(error) {
@@ -490,13 +569,68 @@ export function commands(env) {
     const where = (path) => manifest ? setOf(manifest, path) : null;
     return crashed(error, env.missing?.() ?? [], env.online?.() ?? true, where);
   }
+  // One start. signal ends it: nothing of it stays, and it tells the page nothing more.
+  async function begin(owner) {
+    const {signal} = owner;
+    if (running) return {version, restored: running.restored, already: true};
+    const {saved, kept, manifest: own, cache} = await state();
+    let judged = null, checked = null, late = false;
+    if (cache && (await cache.keys()).length) {
+      const read = await readStatus(base, version, env.fetcher, STATUS_MS);
+      judged = judge(read.entry);
+      if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
+      late = read.late === true;
+      const started = Date.now();
+      // A cache without its manifest is checked against the site's.
+      const manifest = own ?? await liveManifest();
+      if (!manifest) throw new Refused('damaged', 'The kept files of this version have no offline manifest, so ' +
+        'they cannot be checked. Connect to the internet, or remove them.', {damaged: [MANIFEST]});
+      const bad = await damagedModules(base, manifest, cache);
+      if (bad.length) throw new Refused('damaged',
+        'The saved copy is damaged: ' + bad.join(', ') + '. Save again to repair it.', {damaged: bad});
+      checked = {modules: START_MODULES.length, ms: Date.now() - started};
+    }
+    const runtime = await env.importRuntime();
+    signal.throwIfAborted();
+    let failure = null, admitted = false;
+    const fail = (e) => admitted ? void crash(e) : void (failure = String(e?.message || e));
+    let launched;
+    try {
+      launched = await runtime.launch(signal, fail,
+        {network: (state) => signal.aborted || env.emit?.({event: 'network', ...state})});
+    } catch (error) {
+      signal.throwIfAborted();
+      // A file missing while Linux starts, as offline when a normal boot
+      // needs a file that was not kept or saved: the same plain words and
+      // event as a crash after the start.
+      const report = await explain(error);
+      if (!['offline-missing', 'network'].includes(report.code)) throw error;
+      env.emit?.({event: 'crash', ...report});
+      throw new Refused(report.code, report.error, report.detail);
+    }
+    const {vm, guest, restored} = launched;
+    if (signal.aborted) {
+      await guest.close().catch(() => {});
+      signal.throwIfAborted();
+    }
+    let reject;
+    const ended = new Promise((_, no) => { reject = no; });
+    ended.catch(() => {});
+    running = {vm, guest, restored, owner, ended, reject};
+    admitted = true;
+    if (late) lateStatus(running);
+    // Whether the files of this visit are kept: `blocked` when the browser
+    // has no storage or no worker for this page, `off` when the learner said so.
+    const files = await blocked() || await env.worker?.() === false ? 'blocked' : await keeping() ? 'on' : 'off';
+    return {version, restored, saved, kept, keeping: files, status: judged, checked, fallback: failure};
+  }
   return {
     async hello() {
       const {saved, kept, manifest, cache} = await state();
       const sets = manifest ? Object.fromEntries(Object.entries(await setsHeld(base, manifest, cache))
         .map(([name, set]) => [name, set.saved])) : {};
       return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets,
-        storage: await blocked() ? 'blocked' : 'ok'};
+        storage: await blocked() ? 'blocked' : 'ok', features: [...FEATURES]};
     },
     async status() {
       const read = await readStatus(base, version, env.fetcher);
@@ -581,69 +715,55 @@ export function commands(env) {
     // withdrawn this version for a rights reason, and only if the start
     // modules it holds match the manifest. Any file in the cache counts,
     // with or without a manifest beside it.
-    async start() {
-      if (running) return {version, restored: running.restored, already: true};
-      const {saved, kept, manifest: own, cache} = await state();
-      let judged = null, checked = null, late = false;
-      if (cache && (await cache.keys()).length) {
-        const read = await readStatus(base, version, env.fetcher, STATUS_MS);
-        judged = judge(read.entry);
-        if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
-        late = read.late === true;
-        const started = Date.now();
-        // A cache without its manifest is checked against the site's.
-        const manifest = own ?? await liveManifest();
-        if (!manifest) throw new Refused('damaged', 'The kept files of this version have no offline manifest, so ' +
-          'they cannot be checked. Connect to the internet, or remove them.', {damaged: [MANIFEST]});
-        const bad = await damagedModules(base, manifest, cache);
-        if (bad.length) throw new Refused('damaged',
-          'The saved copy is damaged: ' + bad.join(', ') + '. Save again to repair it.', {damaged: bad});
-        checked = {modules: START_MODULES.length, ms: Date.now() - started};
-      }
-      const runtime = await env.importRuntime();
-      const owner = new AbortController();
-      let failure = null, admitted = false;
-      const fail = (e) => admitted ? void crash(e) : void (failure = String(e?.message || e));
-      let launched;
-      try {
-        launched = await runtime.launch(owner.signal, fail);
-      } catch (error) {
-        // A file missing while Linux starts, as offline when a normal boot
-        // needs a file that was not kept or saved: the same plain words and
-        // event as a crash after the start.
-        const report = await explain(error);
-        if (report.code !== 'offline-missing') throw error;
-        env.emit?.({event: 'crash', ...report});
-        throw new Refused(report.code, report.error, report.detail);
-      }
-      const {vm, guest, restored} = launched;
-      let reject;
-      const ended = new Promise((_, no) => { reject = no; });
-      ended.catch(() => {});
-      running = {vm, guest, restored, owner, ended, reject};
-      admitted = true;
-      if (late) lateStatus(running);
-      // Whether the files of this visit are kept: `blocked` when the browser
-      // has no storage or no worker for this page, `off` when the learner said so.
-      const files = await blocked() || await env.worker?.() === false ? 'blocked' : await keeping() ? 'on' : 'off';
-      return {version, restored, saved, kept, keeping: files, status: judged, checked, fallback: failure};
+    // stop() ends a start too: it then fails with the code `stopped`.
+    start() {
+      if (starting) return starting.done;
+      const mine = starting = {owner: new AbortController()};
+      const stopped = new Promise((_, no) => mine.owner.signal.addEventListener('abort',
+        () => no(new Refused('stopped', 'The start of Linux was stopped.')), {once: true}));
+      stopped.catch(() => {});
+      return mine.done = under(() => Promise.race([begin(mine.owner), stopped])).finally(() => {
+        if (starting === mine) starting = null;
+      });
     },
     // Run a shell script in the guest. One at a time. A crash ends it.
-    run({script, input = ''}) {
-      if (!running) return Promise.reject(new Refused('not-started', 'Start the runtime first.'));
+    // interrupt: true lets Ctrl+C reach a program that handles it.
+    run: ({script, input = '', interrupt = false}) =>
+      inTurn(String(script), String(input), {signals: interrupt === true, reach: true}),
+    // Ctrl+C. Linux and its files stay. It goes to the script or the check
+    // that is running, which then ends its own command, or else to the
+    // program that is open on the terminal. A script that does not end is
+    // killed after two seconds, unless force is false; a program on the
+    // terminal is left to go on, and `close` stops it.
+    async interrupt({force = true} = {}) {
       const current = running;
-      const {guest, ended} = current;
-      // A crash stops the guest, which ends the run with "Stopped": give the
-      // crash's own reason instead.
-      const one = () => guest.run(String(script), String(input)).catch(async (error) => {
-        if (current.crashing) await ended;
-        throw error;
-      });
-      const job = queue.then(() => Promise.race([one(), ended]));
-      queue = job.catch(() => {});
-      return job;
+      if (current?.reach) return current.guest.interrupt({force: force !== false});
+      if (!current?.program) return {interrupted: false, ended: true};
+      const answer = await terminal('interrupt');
+      return {interrupted: answer.state !== 'gone', ended: !current.program, answer};
     },
+    // Start a built program on a terminal: {directory, program, seconds}.
+    // seconds counts only the time the program runs, not the time it waits for
+    // input. Each reply is {state, status, ms, out}: state is wait, run, exit,
+    // time, output, stop or gone (console.c says what each means).
+    open: (args) => terminal('open', args),
+    // Type one line and Enter: {line}.
+    type: (args) => terminal('type', args),
+    // Hear more from a program whose last state was run.
+    more: (args) => terminal('more', args),
+    // End the input, as Ctrl+D does on a terminal.
+    end: (args) => terminal('end', args),
+    // Stop the program. Linux stays.
+    close: () => terminal('close'),
+    // Run a built program on input sets: {directory, program, seconds, sets:
+    // [{lines, end}]}. The reply has one result for each set.
+    check: (args) => terminal('check', args),
     async stop() {
+      if (starting && !running) {
+        starting.owner.abort();
+        starting = null;
+        return {stopped: true};
+      }
       if (!running) return {stopped: false};
       const {guest, owner} = running;
       running = null;
@@ -707,7 +827,10 @@ export async function workerReady(container, {sleep = wait, ms = 10000, tries = 
 export async function loadRuntime(base, {fetcher = fetch, load = (url) => import(url), loadMs = 30000, ...options} = {}) {
   let timer;
   const round = async (init) => {
-    await Promise.all(START_MODULES.map((name) => download(new URL(name, base).href, {fetcher, init, ...options})));
+    const get = (name) => download(new URL(name, base).href, {fetcher, init, ...options});
+    // Asked for now, so that the worker keeps them, but not waited for.
+    for (const name of LATER) get(name).catch(() => {});
+    await Promise.all(START_MODULES.filter((name) => !LATER.includes(name)).map(get));
     clearTimeout(timer);
     return await Promise.race([load(new URL('runtime.mjs', base).href).catch((error) => { throw Object.assign(Error(
       String(error?.message || error)), {load: true}); }),
@@ -763,6 +886,8 @@ function page() {
   container?.addEventListener('message', ({data}) => {
     if (data?.type === 'runtime-missing' && typeof data.path === 'string') missing.add(data.path);
   });
+  const calm = () => container?.controller?.postMessage({type: 'runtime-calm'});
+  addEventListener('pagehide', calm);
   const handlers = commands({
     base, version, runtime: runtimeName,
     // Without a worker, a kept file would never be used.
@@ -772,10 +897,19 @@ function page() {
     emit: (event) => { for (const port of ports) port.postMessage(event); },
     missing: () => missing.list(),
     online: () => navigator.onLine,
+    calm,
     settle: () => new Promise((resolve) => setTimeout(resolve, 500)),
     importRuntime: async () => {
       if (await ready) await controlled(container);
       return loadRuntime(base);
+    },
+    // source: whether the guest part must be built, and so its text is needed.
+    // An import has no time limit and no second try, so a download comes first.
+    importConsole: async ({source}) => {
+      const [text] = await Promise.all([source ? download(new URL('console.c', base).href) : null,
+        download(new URL('console.mjs', base).href)]);
+      const {createConsole} = await import(new URL('console.mjs', base).href);
+      return {createConsole, source: text && new TextDecoder().decode(text.buffer)};
     },
   });
   const button = document.getElementById('save');
