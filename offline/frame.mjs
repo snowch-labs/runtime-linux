@@ -285,6 +285,8 @@ export async function verify(base, manifest, cache) {
 // saved manifest before a start covers every file the start runs.
 export const START_MODULES = ['runtime.mjs', 'loader.mjs', 'profile-data.mjs', 'session.mjs', 'guest.mjs', 'ping.mjs',
   'console.mjs', 'console.c'];
+// Of these, the ones that a start can do without: only typed input uses them.
+const LATER = ['console.mjs', 'console.c'];
 
 // Return the start modules whose saved bytes differ from the saved manifest.
 // A module the copy does not hold comes from the network, as any missing file.
@@ -405,7 +407,7 @@ export function commands(env) {
   const {base, version} = env;
   const name = cacheName(base);
   const open = () => env.caches.open(name);
-  let running = null, queue = Promise.resolve(), busy = 0, still;
+  let running = null, starting = null, queue = Promise.resolve(), busy = 0, still;
   // Tell the worker when nothing starts or runs, so that the notices of a
   // first visit do not compete with the first build. ms: a page often builds
   // just after a start, and runs just after a build.
@@ -522,7 +524,7 @@ export function commands(env) {
   async function terminal(name, args = {}) {
     if (!running) throw new Refused('not-started', 'Start the runtime first.');
     const current = running;
-    current.console ??= env.importConsole().then(({createConsole, source}) => createConsole({source,
+    current.console ??= env.importConsole({source: !current.restored}).then(({createConsole, source}) => createConsole({source,
       guest: {run: (script, input, options) => inTurn(script, input, options, current)},
       // The snapshot holds the guest part built. After a normal boot, which has
       // no TinyCC, GCC builds it at the first program.
@@ -541,6 +543,58 @@ export function commands(env) {
     const {manifest} = await state().catch(() => ({}));
     const where = (path) => manifest ? setOf(manifest, path) : null;
     return crashed(error, env.missing?.() ?? [], env.online?.() ?? true, where);
+  }
+  // One start. signal ends it: nothing of it stays, and it tells the page nothing more.
+  async function begin(owner) {
+    const {signal} = owner;
+    if (running) return {version, restored: running.restored, already: true};
+    const {saved, kept, manifest: own, cache} = await state();
+    let judged = null, checked = null, late = false;
+    if (cache && (await cache.keys()).length) {
+      const read = await readStatus(base, version, env.fetcher, STATUS_MS);
+      judged = judge(read.entry);
+      if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
+      late = read.late === true;
+      const started = Date.now();
+      // A cache without its manifest is checked against the site's.
+      const manifest = own ?? await liveManifest();
+      if (!manifest) throw new Refused('damaged', 'The kept files of this version have no offline manifest, so ' +
+        'they cannot be checked. Connect to the internet, or remove them.', {damaged: [MANIFEST]});
+      const bad = await damagedModules(base, manifest, cache);
+      if (bad.length) throw new Refused('damaged',
+        'The saved copy is damaged: ' + bad.join(', ') + '. Save again to repair it.', {damaged: bad});
+      checked = {modules: START_MODULES.length, ms: Date.now() - started};
+    }
+    const runtime = await env.importRuntime();
+    signal.throwIfAborted();
+    let failure = null, admitted = false;
+    const fail = (e) => admitted ? void crash(e) : void (failure = String(e?.message || e));
+    let launched;
+    try {
+      launched = await runtime.launch(signal, fail,
+        {network: (state) => signal.aborted || env.emit?.({event: 'network', ...state})});
+    } catch (error) {
+      signal.throwIfAborted();
+      // A file missing while Linux starts, as offline when a normal boot
+      // needs a file that was not kept or saved: the same plain words and
+      // event as a crash after the start.
+      const report = await explain(error);
+      if (!['offline-missing', 'network'].includes(report.code)) throw error;
+      env.emit?.({event: 'crash', ...report});
+      throw new Refused(report.code, report.error, report.detail);
+    }
+    const {vm, guest, restored} = launched;
+    if (signal.aborted) {
+      await guest.close().catch(() => {});
+      signal.throwIfAborted();
+    }
+    let reject;
+    const ended = new Promise((_, no) => { reject = no; });
+    ended.catch(() => {});
+    running = {vm, guest, restored, owner, ended, reject};
+    admitted = true;
+    if (late) lateStatus(running);
+    return {version, restored, saved, kept, status: judged, checked, fallback: failure};
   }
   return {
     async hello() {
@@ -630,51 +684,17 @@ export function commands(env) {
     // withdrawn this version for a rights reason, and only if the start
     // modules it holds match the manifest. Any file in the cache counts,
     // with or without a manifest beside it.
-    start: () => under(async () => {
-      if (running) return {version, restored: running.restored, already: true};
-      const {saved, kept, manifest: own, cache} = await state();
-      let judged = null, checked = null, late = false;
-      if (cache && (await cache.keys()).length) {
-        const read = await readStatus(base, version, env.fetcher, STATUS_MS);
-        judged = judge(read.entry);
-        if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
-        late = read.late === true;
-        const started = Date.now();
-        // A cache without its manifest is checked against the site's.
-        const manifest = own ?? await liveManifest();
-        if (!manifest) throw new Refused('damaged', 'The kept files of this version have no offline manifest, so ' +
-          'they cannot be checked. Connect to the internet, or remove them.', {damaged: [MANIFEST]});
-        const bad = await damagedModules(base, manifest, cache);
-        if (bad.length) throw new Refused('damaged',
-          'The saved copy is damaged: ' + bad.join(', ') + '. Save again to repair it.', {damaged: bad});
-        checked = {modules: START_MODULES.length, ms: Date.now() - started};
-      }
-      const runtime = await env.importRuntime();
-      const owner = new AbortController();
-      let failure = null, admitted = false;
-      const fail = (e) => admitted ? void crash(e) : void (failure = String(e?.message || e));
-      let launched;
-      try {
-        launched = await runtime.launch(owner.signal, fail,
-          {network: (state) => env.emit?.({event: 'network', ...state})});
-      } catch (error) {
-        // A file missing while Linux starts, as offline when a normal boot
-        // needs a file that was not kept or saved: the same plain words and
-        // event as a crash after the start.
-        const report = await explain(error);
-        if (!['offline-missing', 'network'].includes(report.code)) throw error;
-        env.emit?.({event: 'crash', ...report});
-        throw new Refused(report.code, report.error, report.detail);
-      }
-      const {vm, guest, restored} = launched;
-      let reject;
-      const ended = new Promise((_, no) => { reject = no; });
-      ended.catch(() => {});
-      running = {vm, guest, restored, owner, ended, reject};
-      admitted = true;
-      if (late) lateStatus(running);
-      return {version, restored, saved, kept, status: judged, checked, fallback: failure};
-    }),
+    // stop() ends a start too: it then fails with the code `stopped`.
+    start() {
+      if (starting) return starting.done;
+      const mine = starting = {owner: new AbortController()};
+      const stopped = new Promise((_, no) => mine.owner.signal.addEventListener('abort',
+        () => no(new Refused('stopped', 'The start of Linux was stopped.')), {once: true}));
+      stopped.catch(() => {});
+      return mine.done = under(() => Promise.race([begin(mine.owner), stopped])).finally(() => {
+        if (starting === mine) starting = null;
+      });
+    },
     // Run a shell script in the guest. One at a time. A crash ends it.
     // interrupt: true lets Ctrl+C reach a program that handles it.
     run: ({script, input = '', interrupt = false}) =>
@@ -708,6 +728,11 @@ export function commands(env) {
     // [{lines, end}]}. The reply has one result for each set.
     check: (args) => terminal('check', args),
     async stop() {
+      if (starting && !running) {
+        starting.owner.abort();
+        starting = null;
+        return {stopped: true};
+      }
       if (!running) return {stopped: false};
       const {guest, owner} = running;
       running = null;
@@ -766,7 +791,10 @@ export async function workerReady(container, {sleep = wait, ms = 10000, tries = 
 export async function loadRuntime(base, {fetcher = fetch, load = (url) => import(url), loadMs = 30000, ...options} = {}) {
   let timer;
   try {
-    await Promise.all(START_MODULES.map((name) => download(new URL(name, base).href, {fetcher, ...options})));
+    const get = (name) => download(new URL(name, base).href, {fetcher, ...options});
+    // Asked for now, so that the worker keeps them, but not waited for.
+    for (const name of LATER) get(name).catch(() => {});
+    await Promise.all(START_MODULES.filter((name) => !LATER.includes(name)).map(get));
     return await Promise.race([load(new URL('runtime.mjs', base).href),
       new Promise((_, reject) => { timer = setTimeout(reject, loadMs, Error('runtime.mjs did not load')); })]);
   } catch (error) {
@@ -825,10 +853,13 @@ function page() {
       if (await ready) await controlled(navigator.serviceWorker);
       return loadRuntime(base);
     },
-    importConsole: async () => {
-      const [{createConsole}, {buffer}] = await Promise.all([import(new URL('console.mjs', base).href),
-        download(new URL('console.c', base).href)]);
-      return {createConsole, source: new TextDecoder().decode(buffer)};
+    // source: whether the guest part must be built, and so its text is needed.
+    // An import has no time limit and no second try, so a download comes first.
+    importConsole: async ({source}) => {
+      const [text] = await Promise.all([source ? download(new URL('console.c', base).href) : null,
+        download(new URL('console.mjs', base).href)]);
+      const {createConsole} = await import(new URL('console.mjs', base).href);
+      return {createConsole, source: text && new TextDecoder().decode(text.buffer)};
     },
   });
   const button = document.getElementById('save');

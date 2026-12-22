@@ -94,6 +94,12 @@ again. So:
   bytes past the furthest point so far count as moving.
 - A 408, 429, 500, 502, 503, 504, a broken connection and a stall are
   tried again. Any other answer is final.
+- A file that comes with status 200 but is not the right one, such as the
+  sign-in page of a Wi-Fi network, is asked for once more. That request
+  goes past a kept copy, and the worker then keeps the right file in its
+  place, so a damaged copy repairs itself while the device is online.
+- A start does not wait for `console.mjs` and `console.c`. Only typed input
+  needs them.
 - The frame gives up on a file after 60 seconds without a new byte,
   checked at the end of a try, or after the second try when the device
   says it is offline.
@@ -251,9 +257,12 @@ A course page on the same origin sends `{type: 'connect'}` with a
 gets `{id, ok: true, result}`, or `{id, ok: false, code, error}`, and a
 save sends `{id, progress: [done, total]}` as it goes. Events have no
 `id`: `{event: 'crash', code, error, detail}` when Linux stops by itself
-or while it starts. `code` is `offline-missing` when a file was not on the
-device and the network failed (`detail.missing` names it), `network` when
-a file never came although the device is online, `withdrawn` when a late
+or while it starts. All of `offline-missing` and `network` mean that a file
+did not come, and never that the learner's program failed. `code` is
+`offline-missing` when the file was not on the device and no answer came at
+all, also when the device believes that it is online (`detail.missing`
+names the file). It is `network` when the network answered late, broke off,
+or sent something else in place of the file. It is `withdrawn` when a late
 `status.json` says so, else `crash`. A waiting `run` ends with the same
 code and message.
 
@@ -282,16 +291,16 @@ general message for a code it does not know.
 | `verify` | every kept or saved file read back and checked |
 | `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. It does not stop a running Linux: with keeping on, the files the guest reads next are kept again at once, after the notices and the manifest. Stop Linux first, or turn keeping off, to keep nothing more. |
 | `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
-| `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
+| `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally. A second `start` during a start gets the same reply |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err`. With `interrupt: true`, `interrupt` reaches a program that handles Ctrl+C; this costs about 0.1 s |
-| `interrupt` | Ctrl+C. Linux and its files stay. It goes to the script of a `run`, or to a `check`, that is under way: the reply is `{interrupted, ended}`, and the `run` itself ends with `interrupted: true` and its status, 130 for a program that Ctrl+C ended. A script that has not ended after 2 seconds, or one run without `interrupt: true`, is killed: status 137. `{force: false}` kills nothing. With nothing of that kind under way, it goes to the program that `open` started, and the reply also has `answer`, as `more` gives it. A program that handles Ctrl+C goes on: `close` stops it |
-| `open` | `{directory, program, seconds}`: start a built program on a terminal of its own, to type into. One at a time. The reply, here and for `type`, `more`, `end` and `close`, is `{state, status, ms, out}`: `state` is `wait` (for a line), `run` (still running: call `more`), `exit`, `time` (it ran for `seconds`), `output` (it wrote 48 kB), `stop` or `gone`. `ms` is the time it ran. Waiting for the learner does not count |
+| `interrupt` | Ctrl+C. Linux and its files stay. It goes to the script of a `run`, or to a `check`, that is under way: the reply is `{interrupted, ended}`, and the `run` itself ends with `interrupted: true` and its status, 130 for a program that Ctrl+C ended. A script that has not ended after 2 seconds, or one run without `interrupt: true`, is killed: status 137. The reply always comes within about 8 seconds. `ended: false` then means that Linux cannot end the script, as when it is short of memory: offer `stop`, and `start` again. `{force: false}` kills nothing. With nothing of that kind under way, it goes to the program that `open` started, and the reply also has `answer`, as `more` gives it. A program that handles Ctrl+C goes on: `close` stops it |
+| `open` | `{directory, program, seconds}`: start a built program on a terminal of its own, to type into. One at a time. The reply, here and for `type`, `more`, `end` and `close`, is `{state, status, ms, out}`: `state` is `wait` (for a line), `run` (still running: call `more`), `exit`, `time` (it ran for `seconds`), `output` (it wrote 48 kB), `stop` or `gone`. `ms` is the time it ran. Waiting for the learner does not count. A program with a child or a thread that runs on is not waiting: it is `run`, also when it asks for a line, and its time counts |
 | `type` | `{line}`: type one line and Enter |
 | `more` | hear more from a program whose last state was `run` |
 | `end` | end the input, as Ctrl+D does |
 | `close` | stop the program |
 | `check` | `{directory, program, seconds, sets: [{lines, end}]}`: run a built program once for each input set. Each line is typed when the program waits for it. The reply has one result for each set: `state`, `status`, `ms`, `out`, `err` and `turns`, what it wrote before each line. After an interrupt, the set under way has `stop` and the rest `skip` |
-| `stop` | stops the runtime |
+| `stop` | stops the runtime. During a start, that `start` ends with the code `stopped` |
 | `estimate` | storage usage, quota and whether it is persistent |
 
 ## Checks
@@ -303,7 +312,8 @@ CHROMIUM=$(command -v google-chrome) node offline/late.cjs OUT/site VERSION
 ```
 
 `late.cjs` holds back a disk file during the first GCC build: for good, for
-40 seconds, until the learner stops the build, or with a 404. The page must
+40 seconds, until the learner stops the build, with a 404, or with a web
+page in place of the file. It also stops Linux during a start. The page must
 hear of the network, never get a compiler error for it, and build again
 when the network is back. v0.2.0-rc.1 and rc.2 fail it.
 

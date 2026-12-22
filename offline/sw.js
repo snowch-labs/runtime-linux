@@ -250,7 +250,9 @@ async function answer(event, request, url) {
   const path = url.origin + url.pathname === SCOPE ? SCOPE + 'index.html' : url.origin + url.pathname;
   // cacheName does not create the cache, so a visitor who keeps nothing has none.
   const saved = await self.caches.match(path, {cacheName: CACHE});
-  if (saved) return saved;
+  // `reload` is a second try: the kept copy was not the right file. The answer
+  // takes its place.
+  if (saved && request.cache !== 'reload') return saved;
   let response;
   try {
     // A script is small and is read whole. Everything else streams through: the

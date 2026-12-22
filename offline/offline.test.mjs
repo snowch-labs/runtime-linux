@@ -86,11 +86,13 @@ function env(over = {}) {
     activated: () => over.activated ?? true, storage: {persist: async () => false,
       estimate: async () => ({usage: 1, quota: 2}), persisted: async () => false},
     emit: (e) => events.push(e), missing: () => missing.slice(), online: () => t.online,
-    importConsole: async () => ({createConsole: over.createConsole, source: 'console source'}),
+    importConsole: async (need) => { t.needs = need; return {createConsole: over.createConsole, source: 'console source'}; },
     importRuntime: async () => ({launch: async (signal, onFail, options) => {
       launched++;
       t.launchOptions = options;
+      t.launchSignal = signal;
       fail = onFail;
+      await over.launching?.(signal);
       if (over.fallback) onFail(Error('restore failed'));
       if (over.launchError) {
         missing.push(...(over.launchMissing ?? []));
@@ -321,9 +323,9 @@ function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, h
     },
   });
   const settle = async () => { while (waits.length) await waits.shift(); };
-  async function request(url, {method = 'GET', headers = {}, clientId = 'frame', destination = ''} = {}) {
+  async function request(url, {method = 'GET', headers = {}, clientId = 'frame', destination = '', cache = 'default'} = {}) {
     let answered = null;
-    const asked = new Request(url, {method, headers});
+    const asked = new Request(url, {method, headers, cache});
     Object.defineProperty(asked, 'destination', {value: destination});
     listeners.fetch({request: asked, clientId,
       respondWith: (p) => { answered = p; }, waitUntil: (p) => waits.push(p)});
@@ -1012,6 +1014,7 @@ test('Ctrl+C goes to the running script, else to the program on the terminal', a
   // A program on the terminal.
   assert.equal((await commands.open({directory: '/tmp/a'})).state, 'wait');
   assert.deepEqual(calls[0], ['create', true, 'gcc -std=gnu17 -O1 -o a a.c']);
+  assert.deepEqual(t.needs, {source: false}, 'the snapshot holds the guest part');
   assert.deepEqual(await commands.interrupt(), {interrupted: true, ended: false, answer: {state: 'wait', status: 0, ms: 1, out: ''}});
   state = 'exit';
   assert.equal((await commands.interrupt()).ended, true);
@@ -1041,4 +1044,65 @@ test('Ctrl+C during a check goes to the check, not to an open program', async ()
   assert.deepEqual(t.interrupts, [{force: true}]);
   release({status: 0});
   assert.deepEqual(await check, []);
+});
+
+test('stop ends a start that is under way, and another start works', async () => {
+  let go;
+  const wait = new Promise((resolve) => { go = resolve; });
+  // Both a launch that ends at once when it is stopped, and one that comes through all the same.
+  for (const launching of [
+    (signal) => new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason))),
+    () => wait]) {
+    const ends = launching.length === 1;
+    let first = true;
+    const t = env({launching: (signal) => first ? launching(signal) : undefined});
+    const commands = frame.commands(t.env);
+    const start = commands.start();
+    assert.equal(commands.start(), start, 'a second request joins the first');
+    while (!t.launched) await new Promise((resolve) => setTimeout(resolve, 1));
+    assert.deepEqual(await commands.stop(), {stopped: true});
+    await assert.rejects(start, {code: 'stopped'});
+    assert.equal(t.launchSignal.aborted, true);
+    assert.deepEqual(await commands.stop(), {stopped: false});
+    await assert.rejects(commands.run({script: 'x'}), {code: 'not-started'});
+    t.launchOptions.network({state: 'waiting', path: 'x'});
+    first = false;
+    assert.equal((await commands.start()).restored, true);
+    if (!ends) go();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(t.closed, ends ? 0 : 1, 'the Linux that nobody wants is closed');
+    assert.equal((await commands.run({script: 'x'})).out, 'ran x', 'the new one stays');
+    assert.equal(t.launched, 2);
+    assert.deepEqual(t.events, []);
+  }
+});
+
+test('the frame does not say it is calm when one of two commands has ended', async (t) => {
+  let calm = 0;
+  const e = env({guestRun: (script) => script === 'long' ? new Promise(() => {}) : {status: 0}});
+  const commands = frame.commands({...e.env, calm: () => calm++});
+  await commands.start();
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const short = commands.run({script: 'short'});
+  commands.run({script: 'long'}).catch(() => {});
+  await short;
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(frame.CALM_MS * 2);
+  assert.equal(calm, 0);
+});
+
+test('a start does without the files that only typed input needs', async () => {
+  const s = site();
+  const fetcher = async (url, init) => /console\.(c|mjs)$/.test(url) ? new Response('', {status: 503}) : s.fetcher(url, init);
+  assert.equal(await frame.loadRuntime(BASE, {fetcher, load: async () => 'module', sleep: noSleep}), 'module');
+});
+
+test('a second try for a wrong kept file goes to the network, and repairs the copy', async () => {
+  const w = worker();
+  await w.request(BASE + 'runtime.mjs');
+  const url = BASE + 'runtime.mjs';
+  await w.cache().put(url, new Response('damaged'));
+  assert.equal(await w.request(url), 'damaged');
+  assert.equal(await w.request(url, {cache: 'reload'}), 'module runtime.mjs');
+  assert.equal(await w.request(url), 'module runtime.mjs');
 });

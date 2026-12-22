@@ -3,7 +3,8 @@
 // must hear of the network, and never get a compiler error for it.
 //
 // Usage: node offline/late.cjs SITE VERSION [CASE...]
-//   As check.cjs. CASE: never, back, stop, missing; all when none is named.
+//   As check.cjs. CASE: never, back, stop, missing, signin (a web page in
+//   place of the file, once), halt (stop during a start); all when none is named.
 // v0.2.0-rc.1 and rc.2 fail here: after about 190 seconds the build ends with
 // "Input/output error", and so does the next one.
 const fs = require('node:fs');
@@ -28,11 +29,14 @@ function serve(root, folder, version) {
     const url = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
     if (url === '/' + folder + 'status.json') return res.writeHead(200, {'Content-Type': TYPES['.json']}).end(status);
     const name = url.slice(('/' + folder + version + '/').length);
+    if (state.hold === 'halt' && name === 'v86.wasm') return state.onAsked?.();
     if (state.hold && /^(base|c-dev)\/[0-9]+\.bin$/.test(name)) {
       state.file ??= name;
       if (name === state.file) {
         if (++state.asked === 1) state.onAsked?.();
-        return state.hold === 'missing' ? res.writeHead(404).end() : undefined;
+        if (state.hold === 'missing') return res.writeHead(404).end();
+        if (state.hold !== 'signin') return undefined;
+        if (state.asked === 1) return res.writeHead(200, {'Content-Type': TYPES['.html']}).end('<title>Sign in</title>');
       }
     }
     const file = path.join(root, url);
@@ -81,6 +85,17 @@ async function check(name, browser, root, folder, version) {
     await page.goto(base + 'offline-manifest.json');
     await page.evaluate(connect, base + 'frame.html');
     const call = (cmd, args) => page.evaluate(([c, a]) => window.call(c, a), [cmd, args]);
+    if (name === 'halt') {
+      const asked = new Promise((resolve) => { state.onAsked = resolve; });
+      state.hold = name;
+      const start = call('start');
+      await asked;
+      const at = Date.now();
+      assert.deepEqual((await call('stop')).result, {stopped: true});
+      const ended = await start;
+      assert.deepEqual([ended.ok, ended.code, Date.now() - at < 5000], [false, 'stopped', true], JSON.stringify(ended));
+      state.hold = state.onAsked = null;
+    }
     const started = await call('start');
     assert.equal(started.ok, true, JSON.stringify(started));
     let stop;
@@ -88,6 +103,11 @@ async function check(name, browser, root, folder, version) {
       if (name === 'back') setTimeout(() => { state.hold = null; }, 40000);
       if (name === 'stop') stop = new Promise((done) => setTimeout(done, 8000)).then(() => call('interrupt'));
     };
+    if (name === 'halt') {
+      const built = await call('run', BUILD);
+      assert.equal(built.result?.out, 'built\n', JSON.stringify(built));
+      return {case: name, passed: true};
+    }
     state.hold = name;
     const from = await page.evaluate(() => performance.now());
     let timer;
@@ -101,11 +121,14 @@ async function check(name, browser, root, folder, version) {
     const text = JSON.stringify(report);
     assert.ok(!first.silent, 'No answer: ' + text);
     assert.ok(!text.includes('Input/output error'), 'The network\'s fault looks like the program\'s: ' + text);
-    if (name !== 'missing') assert.deepEqual([events[0]?.event, events[0]?.state], ['network', 'waiting'], text);
+    if (!['missing', 'signin'].includes(name)) assert.deepEqual([events[0]?.event, events[0]?.state], ['network', 'waiting'], text);
     state.hold = null;
     if (name === 'back') {
       assert.deepEqual([first.ok, first.result?.status, first.result?.out], [true, 0, 'built\n'], text);
       assert.deepEqual(events.map((e) => e.state), ['waiting', 'ok'], text);
+    } else if (name === 'signin') {
+      assert.deepEqual([first.ok, first.result?.out, state.asked], [true, 'built\n', 2], text);
+      assert.deepEqual(events.filter((e) => e.event === 'crash'), [], text);
     } else if (name === 'stop') {
       assert.equal((await stop).ok, true);
       assert.deepEqual([first.ok, first.result?.interrupted], [true, true], text);
@@ -130,7 +153,7 @@ async function main([site, version, ...cases]) {
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM, args: ['--no-proxy-server']});
   try {
     // Side by side: each spends most of its time waiting.
-    const names = cases.length ? cases : ['never', 'back', 'stop', 'missing'];
+    const names = cases.length ? cases : ['never', 'back', 'stop', 'missing', 'signin', 'halt'];
     const done = await Promise.allSettled(names.map((n) => check(n, browser, path.resolve(site), 'runtime-linux/', version)));
     for (const [i, r] of done.entries())
       console.log(JSON.stringify(r.value ?? {case: names[i], passed: false, error: String(r.reason?.message).slice(0, 1500)}));
