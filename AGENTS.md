@@ -55,6 +55,7 @@ points at them. If they disagree with it, they win.
 | `release/suspended.json` | `{"suspended": []}` | Versions whose binary is suspended. Every deploy leaves them out. |
 | `release/rights.json` | `{"withdrawn": {}}` | Versions withdrawn for a rights reason, each with a short notice for `status.json`. Only the owner's recorded decision in an incident sets one. Such a version is never hosted unless suspended. |
 | `release/reasons.json` | `{"reasons": {}}` | Why a version is suspended or retired, for `status.json`: `reason`, and for a failed source check `correction` and `source`. A version with no row gets a default reason, and a retired one counts as replaced by a newer version. A saved offline copy shows the reason when online. |
+| `release/consumers.json` | `{"consumers": []}` | The known courses and demos that pin a version: name, repository and site. A deploy does not retire a version that one of them still pins, on its site or on its `main`. Add a consumer here in a reviewed pull request. |
 
 These files are policy, not state:
 

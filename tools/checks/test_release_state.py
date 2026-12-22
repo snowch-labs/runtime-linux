@@ -8,7 +8,8 @@ import release_state as state
 
 
 def write(root, manifest=b'null\n', hosted=b'{"hosted": []}\n', suspended=b'{"suspended": []}\n',
-          rights=b'{"withdrawn": {}}\n', reasons=b'{"reasons": {}}\n'):
+          rights=b'{"withdrawn": {}}\n', reasons=b'{"reasons": {}}\n',
+          consumers=b'{"consumers": []}\n'):
     release = root/'release'
     release.mkdir()
     (release/'manifest.json').write_bytes(manifest)
@@ -16,6 +17,7 @@ def write(root, manifest=b'null\n', hosted=b'{"hosted": []}\n', suspended=b'{"su
     (release/'suspended.json').write_bytes(suspended)
     (release/'rights.json').write_bytes(rights)
     (release/'reasons.json').write_bytes(reasons)
+    (release/'consumers.json').write_bytes(consumers)
     return release
 
 
@@ -182,6 +184,21 @@ class Reasons(unittest.TestCase):
                     b'{"reasons": {"0.2.0": {"reason": "a"}}}'):
             with self.assertRaises(ValueError):
                 state.reasons(raw, [], [])
+
+    def test_consumers(self):
+        row = {'name': 'C', 'repository': 'a/c', 'site': 'https://a.github.io/c/'}
+        self.assertEqual(state.consumers(json.dumps({'consumers': [row]}).encode()), [row])
+        for change in ({'name': ''}, {'repository': 'a'}, {'repository': 'a/b/c'}, {'site': 'http://a.github.io/c/'},
+                       {'site': 'https://a.github.io/c'}, {'site': 'https://a.github.io/c/?x=/'}, {'site': 1},
+                       {'more': 'x'}):
+            with self.assertRaises(ValueError, msg=change):
+                state.consumers(json.dumps({'consumers': [{**row, **change}]}).encode())
+        with self.assertRaisesRegex(ValueError, 'listed twice'):
+            state.consumers(json.dumps({'consumers': [row, row]}).encode())
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp), consumers=b'{"consumers": {}}')
+            with self.assertRaisesRegex(ValueError, 'consumers'):
+                state.check(Path(tmp))
 
     def test_check_reads_reasons(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -74,6 +74,16 @@ class Api:
         raise AssertionError('Unexpected read ' + path)
 
 
+CONSUMERS = [{'name': 'A course', 'repository': 'example/course', 'site': 'https://example.test/course/'}]
+SITE_PIN = 'https://example.test/course/runtime.json'
+MAIN_PIN = 'https://raw.githubusercontent.com/example/course/main/runtime.json'
+
+
+def pin_of(*versions):
+    return json.dumps({'runtimes': [{'repository': 'snowch-labs/runtime-linux', 'tag': 'runtime-linux-' + v}
+                                    for v in versions]}).encode()
+
+
 class Root:
     """A repository root with release state files."""
 
@@ -87,6 +97,7 @@ class Root:
         (release/'suspended.json').write_text(json.dumps({'suspended': list(suspended)}))
         (release/'rights.json').write_text(json.dumps({'withdrawn': withdrawn or {}}))
         (release/'reasons.json').write_text(json.dumps({'reasons': {}}))
+        (release/'consumers.json').write_text(json.dumps({'consumers': CONSUMERS}))
 
 
 def good_manifest():
@@ -510,6 +521,40 @@ class Decide(unittest.TestCase):
             self.assertEqual((p3['served'], p3['removed'], p3['removal_only']), ([], [self.V1], True))
             with self.assertRaisesRegex(ValueError, 'not hosted'):
                 hosting.plan(api, suspend=['v9.0.0'], root=root)
+
+    def test_a_version_in_use_is_not_retired(self):
+        rows = [{'tag_name': 'runtime-linux-' + v, 'draft': False,
+                 'assets': [{'name': 'inventory.json', 'digest': 'sha256:' + n * 64}]}
+                for v, n in ((self.V1, '1'), (self.V2, '2'))]
+        old, new, gone = (200, pin_of(self.V1)), (200, pin_of(self.V2)), (404, None)
+        with tempfile.TemporaryDirectory() as tmp:
+            both = hosting.plan(Api(releases=rows), root=Root(Path(tmp)/'a', None, hosted=[self.V1, self.V2]).root)
+            root = Root(Path(tmp)/'b', None, hosted=[self.V2]).root
+            waits = []
+
+            def plan(site, main, **more):
+                answers = {SITE_PIN: site, MAIN_PIN: main}
+                return hosting.plan(Api(releases=rows), live=both['status'], root=root, fetch=answers.__getitem__,
+                                    sleep=waits.append, **more)
+
+            self.assertEqual(plan(new, new)['removed'], [self.V1])
+            self.assertEqual(plan(gone, gone)['removed'], [self.V1], 'no pin anywhere: nothing depends on it')
+            for site, main in ((old, new), (new, old), (old, old)):
+                with self.assertRaisesRegex(ValueError, 'A course .* pins v0.2.0-rc.1'):
+                    plan(site, main)
+            for site, main in ((gone, new), (new, gone), ((200, b'<html>'), new), (new, (200, b'{}'))):
+                with self.assertRaisesRegex(ValueError, 'one place only|Could not understand'):
+                    plan(site, main)
+            self.assertEqual(waits, [])
+            with self.assertRaisesRegex(ValueError, 'Retirement waits'):
+                plan((None, None), new)
+            self.assertEqual(waits, [1, 2, 4], 'an unreadable site is asked again first')
+            # An urgent removal, and a recorded suspension, never wait for a consumer.
+            self.assertEqual(plan((None, None), old, suspend=[self.V2])['served'], [])
+            held = Root(Path(tmp)/'c', None, hosted=[self.V2], suspended=[self.V1]).root
+            p = hosting.plan(Api(releases=rows), live=both['status'], root=held, fetch=lambda u: (None, None),
+                             sleep=waits.append)
+            self.assertEqual((p['served'], p['removed']), ([self.V2], [self.V1]))
 
     def test_index_page(self):
         _, status = hosting.decide([self.V1], [], {}, {self.V1: '1' * 64, self.V2: '2' * 64})

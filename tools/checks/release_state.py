@@ -3,7 +3,8 @@
 
 The runtime release contract on shared main defines these files:
 release/manifest.json, release/hosted.json and release/suspended.json.
-release/rights.json records versions withdrawn for a rights reason. This
+release/rights.json records versions withdrawn for a rights reason.
+release/consumers.json lists the sites that pin a version. This
 check reads only the files. It does not ask GitHub whether a version is
 published.
 """
@@ -28,6 +29,8 @@ NOTES = re.compile(r'notes/[A-Za-z0-9_-][A-Za-z0-9._-]*\.md')
 EXPECT = frozenset({'snapshot'})
 DIGEST = re.compile('[0-9a-f]{64}')
 NOTICE_LIMIT = 300
+REPOSITORY = re.compile('[A-Za-z0-9-]+/[A-Za-z0-9._-]+')
+SITE_ADDRESS = re.compile(r'https://[a-z0-9.-]+/(?:[A-Za-z0-9._-]+/)*')
 
 
 def require(condition, message):
@@ -148,6 +151,28 @@ def reasons(raw, serve, held):
     return data['reasons']
 
 
+def consumers(raw):
+    """The known courses and demos that pin a version: [{name, repository, site}].
+
+    Each serves its pin, runtime.json, at the root of its site. A version is
+    not retired while one of them pins it (tools/release/hosting.py).
+    """
+    data = parse(raw, 'consumers.json')
+    require(isinstance(data, dict) and set(data) == {'consumers'} and isinstance(data['consumers'], list),
+            'Expected {"consumers": [...]}')
+    for row in data['consumers']:
+        require(isinstance(row, dict) and set(row) == {'name', 'repository', 'site'}
+                and all(isinstance(value, str) for value in row.values()), 'Unexpected consumer')
+        require(row['name'].strip() == row['name'] and 0 < len(row['name']) <= 60 and row['name'].isprintable(),
+                'Unexpected consumer name')
+        require(REPOSITORY.fullmatch(row['repository']), f'Unexpected repository for {row["name"]}')
+        require(SITE_ADDRESS.fullmatch(row['site']), f'Unexpected site for {row["name"]}. Use https:// and end with /')
+    for key in ('name', 'repository', 'site'):
+        listed = [row[key].lower() for row in data['consumers']]
+        require(len(listed) == len(set(listed)), f'A consumer {key} is listed twice')
+    return data['consumers']
+
+
 def check(root=ROOT):
     release = root/'release'
     m = manifest((release/'manifest.json').read_bytes(), release)
@@ -155,6 +180,7 @@ def check(root=ROOT):
     held = suspended((release/'suspended.json').read_bytes())
     rights((release/'rights.json').read_bytes(), serve, held)
     reasons((release/'reasons.json').read_bytes(), serve, held)
+    consumers((release/'consumers.json').read_bytes())
     return m, serve, held
 
 

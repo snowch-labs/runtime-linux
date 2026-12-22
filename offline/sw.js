@@ -14,8 +14,11 @@
 // holds every notice and licence file. Before it keeps a file, it checks
 // that the cache it puts the file in holds the manifest. If not, as when
 // the cache was removed while this worker lived, it starts again.
-// The frame's own two files load before this worker controls the frame; it
-// keeps them from the browser's HTTP cache only, never from the network.
+// The frame's own two files load before this worker controls the frame. It
+// takes them from the browser's HTTP cache, and asks the network again, once,
+// for one that the browser does not hand over. They are 39 kB together.
+// The worker tries a script and its own downloads again when the network
+// fails, stalls or is busy, because a browser does not do so for an import.
 // A learner can turn keeping off (frame.mjs keep()). The full save stays
 // frame.mjs's, on the learner's request: its requests carry SAVE_HEADER, so
 // they always reach the network. The site's status.json is outside the
@@ -53,6 +56,49 @@ async function keeping() {
   return !mark || (await mark.json().catch(() => ({}))).on !== false;
 }
 
+// Fetch one file whole, with time limits and retries: STALL_MS without a
+// byte ends a try. Resolves to a response made of the bytes, or to the
+// server's own answer when that is a definite failure. As download() in
+// frame.mjs.
+const STALL_MS = 15000, AGAIN = [408, 429, 500, 502, 503, 504];
+async function whole(request, init = {}, tries = 4) {
+  for (let n = 1; ; n++) {
+    const controller = new AbortController();
+    let timer;
+    const alive = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), STALL_MS);
+    };
+    let failed, response;
+    try {
+      alive();
+      // Another try goes past the browser's HTTP cache, as in frame.mjs.
+      response = await fetch(request, {...init, ...(n > 1 && init.cache !== 'no-store' ? {cache: 'reload'} : {}),
+        signal: controller.signal});
+      if (response.ok) {
+        const parts = [], reader = response.body?.getReader();
+        while (reader) {
+          const {value, done} = await reader.read();
+          if (done) break;
+          parts.push(value);
+          alive();
+        }
+        const {url, redirected, type} = response;
+        return Object.assign(new Response(new Blob(parts), {headers: {'content-type':
+          response.headers.get('content-type') || 'application/octet-stream'}}), {from: {url, redirected, type}});
+      }
+      if (!AGAIN.includes(response.status) || n >= tries) return response;
+      response.body?.cancel().catch(() => {});
+    } catch (error) {
+      failed = error;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (failed && (n >= tries || (n > 1 && self.navigator?.onLine === false))) throw failed;
+    await new Promise((resolve) => setTimeout(resolve, response?.status === 429 ? 5000 * n : 500 * 2 ** (n - 1)));
+  }
+}
+
 // The manifest's bytes, and its rows by URL. Read from the cache, or from
 // the network once. notices() keeps it. The same checks as readManifest()
 // in frame.mjs.
@@ -60,7 +106,7 @@ function manifest() {
   return rows ??= (async () => {
     const cache = await caches.open(CACHE);
     const response = await cache.match(MANIFEST) ??
-      await fetch(MANIFEST, {cache: 'no-store', redirect: 'error', headers: {[SAVE_HEADER]: '1'}});
+      await whole(MANIFEST, {cache: 'no-store', redirect: 'error', headers: {[SAVE_HEADER]: '1'}});
     if (!response.ok) throw Error('No offline manifest');
     const bytes = await response.arrayBuffer();
     const m = JSON.parse(new TextDecoder().decode(bytes));
@@ -78,7 +124,8 @@ function manifest() {
 
 // Store bytes that match their row. Throws on a mismatch or a full device.
 async function store(cache, url, entry, response) {
-  if (!response.ok || response.redirected || response.type !== 'basic') throw Error('Unexpected answer');
+  const {redirected, type} = response.from ?? response;
+  if (!response.ok || redirected || type !== 'basic') throw Error('Unexpected answer');
   const buffer = await response.arrayBuffer();
   if (!await matches(entry, buffer)) throw Error('Checksum mismatch');
   await cache.put(url, new Response(buffer, {headers: {
@@ -99,7 +146,7 @@ function notices() {
       while (todo.length && !failed) {
         const [url, entry] = todo.shift();
         try {
-          await store(cache, url, entry, await fetch(url, {cache: 'no-store', redirect: 'error',
+          await store(cache, url, entry, await whole(url, {cache: 'no-store', redirect: 'error',
             headers: {[SAVE_HEADER]: '1'}}));
         } catch {
           failed = true;
@@ -146,14 +193,14 @@ async function keep(url, response) {
 }
 
 // The frame's two files loaded before this worker controlled the frame.
-// Keep them from the browser's HTTP cache only: nothing is fetched for them.
+// Keep them from the browser's HTTP cache, or from the network when it does
+// not have them, so that the next start works offline.
 async function keepFrame() {
   const cache = await caches.open(CACHE);
   for (const name of FIRST) {
     const url = SCOPE + name;
     if (await cache.match(url)) continue;
-    const response = await fetch(url, {cache: 'only-if-cached', mode: 'same-origin', redirect: 'error'})
-      .catch(() => null);
+    const response = await whole(url, {cache: 'force-cache', redirect: 'error'}, 2).catch(() => null);
     if (response) await keep(url, response);
   }
 }
@@ -176,6 +223,9 @@ async function missing(event, path) {
   client?.postMessage({type: 'runtime-missing', path: path.slice(SCOPE.length)});
 }
 
+// A second body for keeping. A clone loses where the answer came from.
+const copy = (response) => Object.assign(response.clone(), {from: response.from ?? response});
+
 async function answer(event, request, url) {
   // The folder address is the notices page, as Pages serves it.
   const path = url.origin + url.pathname === SCOPE ? SCOPE + 'index.html' : url.origin + url.pathname;
@@ -184,7 +234,9 @@ async function answer(event, request, url) {
   if (saved) return saved;
   let response;
   try {
-    response = await fetch(request);
+    // A script is small and is read whole. Everything else streams through: the
+    // loader has its own limits and counts the bytes as they come.
+    response = request.destination === 'script' ? await whole(request) : await fetch(request);
   } catch (error) {
     // A pack is optional: without it the loader reads the same blocks, all
     // in core, one by one. A 504 is an answer it does without. Not reported
@@ -196,7 +248,7 @@ async function answer(event, request, url) {
   }
   // Keep a copy while the page reads its own. The loader checks its copy too.
   if (response.ok && !url.search) {
-    event.waitUntil(keep(path, response.clone()).then((kept) => kept && keepFrame()).catch(() => {}));
+    event.waitUntil(keep(path, copy(response)).then((kept) => kept && keepFrame()).catch(() => {}));
   }
   return response;
 }

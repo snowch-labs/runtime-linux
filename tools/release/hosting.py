@@ -14,6 +14,8 @@ Commands:
                   of every served version anonymously (not for a removal-only deploy)
   check PLAN      after a deploy: retry for up to 15 minutes until Pages serves
                   every row with its bytes, and removed versions are gone
+  consumers V...  whether these versions may be retired: which consumers in
+                  release/consumers.json still pin one, on their site or their main
   sources OUT     the weekly check: every source file of every published version,
                   and every Pages row of every hosted version; writes a verdict
 """
@@ -45,6 +47,10 @@ ROUND_WAIT = 20
 WORKERS = 6
 # Files of a removed version that must stop being served.
 PROBES = ('index.html', 'loader.mjs', 'prepared.gz')
+# A consumer's pin, at the root of its site and of its repository.
+PIN = 'runtime.json'
+RAW = 'https://raw.githubusercontent.com/'
+PIN_TRIES = 3
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -164,6 +170,59 @@ def index_page(status):
             f'<a href="{html.escape(SITE["report"])}">Report a problem</a>.</p>\n</main>\n</body>\n</html>\n')
 
 
+def pinned(body, where):
+    """The versions of this runtime that a consumer's runtime.json names."""
+    try:
+        rows = json.loads(body)['runtimes']
+        rows = [r for r in rows if r['repository'] == SITE['repository']]
+        prefix = SITE['runtime'] + '-'
+        found = set()
+        for r in rows:
+            require(r['tag'].startswith(prefix), 'another tag')
+            found.add(common.version(r['tag'][len(prefix):], SITE['runtime']))
+        return found
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f'Could not understand {where}: {error}') from None
+
+
+def consumer_pins(consumers, fetch=get, sleep=time.sleep):
+    """Which versions each consumer pins, on its site and on its main: [(name, where, versions)].
+
+    A consumer with no runtime.json in either place pins nothing yet. Any
+    other missing or unreadable file is no answer: ValueError, and
+    retirement waits (contract section 4).
+    """
+    out = []
+    for c in consumers:
+        bodies = {}
+        for where, url in (('site', c['site'] + PIN), ('main', f'{RAW}{c["repository"]}/main/{PIN}')):
+            for n in range(PIN_TRIES):
+                status, body = fetch(url)
+                if status in (200, 404):
+                    break
+                sleep(2 ** n)
+            require(status in (200, 404), f'Could not read {url} (status {status}). Retirement waits.')
+            bodies[where] = body if status == 200 else None
+        if bodies['site'] is None and bodies['main'] is None:
+            out.append((c['name'], 'none', set()))
+            continue
+        for where, body in bodies.items():
+            require(body is not None, f'{c["name"]} has {PIN} in one place only: its {where} has none. '
+                    'Retirement waits.')
+            out.append((c['name'], where, pinned(body, f'{PIN} of {c["name"]} ({where})')))
+    return out
+
+
+def check_retiring(versions, consumers, fetch=get, sleep=time.sleep):
+    """Refuse to retire a version that a known consumer still pins."""
+    if not versions:
+        return []
+    pins = consumer_pins(consumers, fetch, sleep)
+    held = [f'{name} ({where}) pins {v}' for name, where, found in pins for v in versions if v in found]
+    require(not held, 'Still in use, so not retired: ' + '; '.join(held))
+    return pins
+
+
 def read_state(root=pipeline.ROOT):
     release = root/'release'
     _, hosted, suspended = pipeline.release_state.check(root)
@@ -172,8 +231,13 @@ def read_state(root=pipeline.ROOT):
     return hosted, suspended, withdrawn, reasons
 
 
-def plan(read, suspend=(), live=None, root=pipeline.ROOT):
-    """What the next deploy serves. Read only. live is the parsed live status.json, or None."""
+def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.sleep):
+    """What the next deploy serves. Read only. live is the parsed live status.json, or None.
+
+    A version that the live site hosts and this deploy retires must not be
+    pinned by a known consumer. A suspension, planned or urgent, never waits
+    for that.
+    """
     hosted, suspended, withdrawn, reasons = read_state(root)
     for v in suspend:
         common.version(v, SITE['runtime'])
@@ -186,6 +250,10 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT):
         versions[v] = digests[0].removeprefix('sha256:')
     served, status = decide(hosted, suspended, withdrawn, versions, live, suspend, reasons)
     before = {v for v, s in ((live or {}).get('versions') or {}).items() if s.get('state') == 'hosted'}
+    retiring = sorted(v for v in before if status['versions'].get(v, {}).get('state') == 'retired')
+    if not suspend:
+        consumers = pipeline.release_state.consumers((root/'release'/'consumers.json').read_bytes())
+        check_retiring(retiring, consumers, fetch, sleep)
     same = {v for v in served if (live or {}).get('versions', {}).get(v) == status['versions'][v]}
     removal_only = bool(suspend) or (set(served) <= before and set(served) == same)
     return dict(served=served, removed=sorted(before - set(served)), status=status, removal_only=removal_only,
@@ -379,6 +447,11 @@ if __name__ == '__main__':
             pipeline.emit(env, dict(plan=json.dumps(result, sort_keys=True, separators=(',', ':')),
                                     changed=str(result['changed']).lower(),
                                     removal_only=str(result['removal_only']).lower()))
+    elif a[:1] == ['consumers'] and len(a) > 1:
+        listed = pipeline.release_state.consumers((pipeline.ROOT/'release'/'consumers.json').read_bytes())
+        for name, where, found in check_retiring([common.version(v, SITE['runtime']) for v in a[1:]], listed):
+            print(f'{name} ({where}):', ', '.join(sorted(found, key=order)) or 'pins no version')
+        print('No known consumer pins', ', '.join(a[1:]))
     elif a[:1] == ['build'] and len(a) == 3:
         # The Pages artifact is OUT/<folder>, served at <origin><folder>.
         print('Site bytes', build(read, a[2], common.read_json(a[1])), 'in', Path(a[2])/SITE['folder'])
