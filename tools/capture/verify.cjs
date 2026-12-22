@@ -132,7 +132,8 @@ async function exercise({folder, helped, more, asks, busy, storm}) {
       await new Promise((done) => setTimeout(done, 3000));
       const asked = performance.now();
       const answer = await guest.interrupt();
-      result.storm = [answer.ended, performance.now() - asked < 9000, answer.ended && (await wild).status,
+      result.storm = [answer.ended, performance.now() - asked < 9000, // 130 when the outer shell, which kept the Ctrl+C, ended before its own kill.
+        answer.ended && [130, 137].includes((await wild).status),
         answer.ended && (await guest.run('echo next')).out];
       result.files_stay = (await guest.run('ls /tmp/asks')).out;
     }
@@ -217,7 +218,7 @@ async function check(browser, {name, origin, folder, server, expect, throttle, m
       assert.deepEqual(result.interrupts, [[130, 'on\n', true], [137, 'on\n', true], [137, 'on\n', true]],
         name + ': interrupts');
       assert.deepEqual(result.busy, ['run', 'Number: ', 'time', true, ''], name + ': a child that loops');
-      assert.deepEqual(result.storm, [true, true, 137, 'next\n'], name + ': processes without end');
+      assert.deepEqual(result.storm, [true, true, true, 'next\n'], name + ': processes without end');
       assert.equal(result.files_stay, 'program\n');
       if (expect.restored) assert.equal(result.helper_rebuilt.status, 0, 'The helper is not what console.c makes: ' +
         JSON.stringify(result.helper_rebuilt));

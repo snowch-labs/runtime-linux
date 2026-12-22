@@ -127,7 +127,9 @@ test('a script that starts processes without end is killed', {skip}, async t => 
   const count = () => fs.statSync(path.join(dir, 'count'), {throwIfNoEntry: false})?.size ?? 0;
   while (count() < 6) await soon(50);
   assert.deepEqual(await guest.interrupt(), {interrupted: true, ended: true});
-  assert.equal((await run).status, 137);
+  // 130 when the shell around the program saw it die just before its own end:
+  // it had kept the Ctrl+C for then.
+  assert.ok([130, 137].includes((await run).status));
   await soon(200);
   const before = count();
   await soon(500);
