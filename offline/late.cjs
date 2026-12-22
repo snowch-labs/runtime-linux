@@ -25,7 +25,8 @@ const TYPES = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '
 const BUILD = {script: 'cd /tmp && cat > m.c && gcc -Wall -g -fsanitize=undefined -o m m.c && ./m',
   input: '#include <stdio.h>\n#include <math.h>\n#include <time.h>\nint main(void) { puts("built"); return 0; }\n'};
 const LIMIT = 260000;
-const OPTIONS = {executablePath: process.env.CHROMIUM, args: ['--no-proxy-server']};
+const OPTIONS = {executablePath: process.env.CHROMIUM, args: ['--no-proxy-server',
+  '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1']};
 
 function serve(root, folder, version) {
   // hold: what happens to the first disk file that the build asks for.
@@ -40,7 +41,7 @@ function serve(root, folder, version) {
     if (state.hold === 'portal' && name === 'loader.mjs' && ++state.asked === 1)
       return res.writeHead(200, {'Content-Type': TYPES['.html'], 'Cache-Control': 'max-age=600'}).end('<title>Sign in</title>');
     if (state.hold === 'halt' && name === 'v86.wasm') return state.onAsked?.();
-    if (state.hold && /^(base|c-dev)\/[0-9]+\.bin$/.test(name)) {
+    if (state.hold && state.hold !== 'portal' && state.hold !== 'halt' && /^(base|c-dev)\/[0-9]+\.bin$/.test(name)) {
       state.file ??= name;
       if (name === state.file) {
         if (++state.asked === 1) state.onAsked?.();
@@ -129,8 +130,11 @@ async function check(name, browser, root, folder, version) {
       assert.deepEqual(asked.filter((n) => !['frame.html', 'frame.mjs', 'sw.js', 'offline-manifest.json'].includes(n)), []);
       assert.equal((await call('start')).ok, true);
       assert.equal((await call('run', BUILD)).result?.out, 'built\n');
-      await page.waitForFunction((b) => Promise.all(['frame.html', 'frame.mjs', 'prepared.gz', 'console.mjs']
-        .map((n) => caches.match(b + n))).then((all) => all.every(Boolean)), base, {timeout: 120000, polling: 1000});
+      // Every file that the start and the build asked for, and the frame's own.
+      const used = [...new Set(state.log)].map((url) => url.slice(('/' + folder + version + '/').length))
+        .filter((n) => /^(frame|prepared|console|loader|packs\/|(base|c-dev)\/)/.test(n));
+      await page.waitForFunction(([b, all]) => Promise.all(all.map((n) => caches.match(b + n)))
+        .then((kept) => kept.every(Boolean)), [base, used], {timeout: 150000, polling: 1000});
       state.online = false;
       // The course's own page is not the runtime's to keep: leave it open.
       await page.evaluate(() => document.querySelector('iframe').remove());
