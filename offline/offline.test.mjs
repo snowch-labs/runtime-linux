@@ -877,6 +877,88 @@ test('a status.json that never answers does not hold up a start', async () => {
   assert.equal(t.closed, 1);
 });
 
+test('a resumed save never takes more than was chosen, however the learner clicks', async () => {
+  const files = {...FILES, 'c-dev/0.bin': 'core block', 'c-dev/1.bin': 'gdb block', 'c-dev/2.bin': 'other block'};
+  const sets = {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['c-dev/1.bin']}, other: {title: 'Other', files: ['c-dev/2.bin']}};
+  const all = Object.keys(files).length;
+  for (const [pick, count] of [[[], all - 2], [['gdb'], all - 1], [undefined, all]]) {
+    const t = env({site: site({files, sets})});
+    const first = await frame.commands(t.env).save({sets: pick});
+    assert.equal(first.files, count);
+    const cache = t.caches.all.get(frame.cacheName(BASE));
+    cache.map.delete(BASE + 'loader.mjs');
+    // The click counts before the message is read, or at any later look.
+    for (const from of [0, 1, 2]) {
+      let looks = 0;
+      const page = frame.commands({...t.env, activated: () => looks++ >= from});
+      const again = await page.save({resume: true});
+      assert.deepEqual([again.files, again.sets, again.resumed, again.complete], [count, first.sets, true, true]);
+      assert.equal(cache.map.has(BASE + 'c-dev/2.bin'), pick === undefined);
+    }
+    // From the frame's own button code too, and with add-ons named.
+    assert.equal((await frame.commands(t.env).save({resume: true}, null, true)).files, count);
+    for (const user of [false, true])
+      await assert.rejects(frame.commands(t.env).save({sets: ['other'], resume: true}, null, user), {code: 'needs-user-action'});
+    assert.deepEqual((await frame.commands(t.env).usage()).chosen, first.sets);
+  }
+});
+
+test('a resume with nothing chosen downloads nothing, click or not', async () => {
+  const t = env();
+  await assert.rejects(frame.commands(t.env).save({resume: true}), {code: 'needs-user-action'});
+  assert.deepEqual([t.s.log.length, t.caches.all.size], [0, 0]);
+  // Kept from a visit, never asked for.
+  const cache = await t.caches.open(frame.cacheName(BASE));
+  await cache.put(BASE + 'loader.mjs', new Response(FILES['loader.mjs']));
+  await assert.rejects(frame.commands(t.env).save({resume: true}, null, true), {code: 'needs-user-action'});
+  assert.equal(t.s.log.length, 0);
+});
+
+test('a mark that does not say what was chosen stands for core alone', async () => {
+  const files = {...FILES, 'c-dev/1.bin': 'gdb block'};
+  const sets = {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['c-dev/1.bin']}};
+  for (const mark of ['{}', 'null', '{"sets": 7}', 'cut off {']) {
+    const t = env({site: site({files, sets})});
+    const cache = await t.caches.open(frame.cacheName(BASE));
+    await cache.put(frame.consentKey(BASE), new Response(mark));
+    const result = await frame.commands(t.env).save({resume: true});
+    assert.deepEqual([result.sets, result.files, result.complete], [[], Object.keys(files).length - 1, true], mark);
+    // The learner can still choose more.
+    assert.deepEqual((await frame.commands(t.env).save({sets: ['gdb']})).sets, ['gdb']);
+  }
+});
+
+test('a resume goes by what is chosen when the network has answered', async () => {
+  const files = {...FILES, 'c-dev/1.bin': 'gdb block'};
+  const sets = {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['c-dev/1.bin']}};
+  const slow = (t) => {
+    let asked, go;
+    const reached = new Promise((resolve) => { asked = resolve; }), gate = new Promise((resolve) => { go = resolve; });
+    const fetcher = async (...a) => { asked(); await gate; return t.s.fetcher(...a); };
+    return {page: frame.commands({...t.env, fetcher}), reached, go};
+  };
+  // Another tab removes the copy: it does not come back.
+  const gone = env({site: site({files, sets})});
+  await frame.commands(gone.env).save({sets: []});
+  const one = slow(gone);
+  const resumed = one.page.save({resume: true});
+  await one.reached;
+  await frame.commands(gone.env).remove();
+  one.go();
+  await assert.rejects(resumed, {code: 'needs-user-action'});
+  assert.equal(gone.caches.all.has(frame.cacheName(BASE)), false);
+  // Another tab adds an add-on: the learner's newer choice stays.
+  const more = env({site: site({files, sets})});
+  await frame.commands(more.env).save({sets: []});
+  const two = slow(more);
+  const later = two.page.save({resume: true});
+  await two.reached;
+  await frame.commands(more.env).save({sets: ['gdb']});
+  two.go();
+  assert.deepEqual((await later).sets, ['gdb']);
+  assert.deepEqual((await frame.commands(more.env).usage()).chosen, ['gdb']);
+});
+
 test('a save that was cut off before the manifest was kept can resume', async () => {
   const s = site({answers: {'licences/MIT': [404]}});
   const t = env({site: s});

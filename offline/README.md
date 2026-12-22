@@ -175,8 +175,11 @@ offline when the fast restore fails.
   it, the course shows the frame's button.
 - A save the learner asked for writes a consent mark in the version's
   cache. `save({resume: true})` carries it on later without a new user
-  action, for example after the tab was closed. Without the mark it is
-  refused.
+  action, for example after the tab was closed. It saves the add-ons that
+  the mark names and no more, also when the learner clicks while it waits.
+  With `sets`, or without the mark, it is refused with
+  `needs-user-action`, click or not. A mark that does not say what was
+  chosen stands for the core set alone.
 - The mark is there from the start of a save. So a save that was cut off
   before every notice was kept, and so before the manifest was, counts as
   `partial` and can be resumed too.
