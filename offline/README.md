@@ -56,7 +56,12 @@ every notice and licence row among them (rule 8).
   keeps the notices and the manifest again first.
 - `frame.html` and `frame.mjs` load before the worker controls the frame.
   It keeps them from the browser's HTTP cache, and asks the network again
-  for one that the browser does not hand over. So the next start works offline after one visit.
+  for one that the browser does not hand over. So the next start works
+  offline after one visit.
+- A page that is only looked at starts no keeping, also when the worker
+  controls it, as after a reload: a course may open the frame just to ask
+  what is kept, and the notices are about 7 MB. With the notices there, a
+  frame file that is missing is kept as any other.
 - Those notices, and `frame.html` and `frame.mjs` (39 kB together), are
   the only files it fetches that a start did not. It
   installs without fetching anything. The full save stays the learner's

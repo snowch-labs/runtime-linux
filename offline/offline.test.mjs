@@ -1228,3 +1228,22 @@ test('the worker does not hand a web page to an import, and keeps the frame from
   for (const name of ['frame.html', 'frame.mjs'])
     assert.equal(await (await w.cache().match(BASE + name)).text(), FILES[name], name);
 });
+
+test('a page that is only looked at downloads no notices, and a start still keeps the frame', async () => {
+  const w = worker();
+  // As after a reload, when the worker already controls the frame.
+  const look = async () => {
+    assert.equal(await w.request(BASE + 'frame.html', {destination: 'iframe'}), FILES['frame.html']);
+    assert.equal(await w.request(BASE + 'frame.mjs', {destination: 'script'}), FILES['frame.mjs']);
+    assert.equal(await w.request(BASE + 'index.html', {destination: 'document'}), FILES['index.html']);
+  };
+  await look();
+  assert.deepEqual(w.toNetwork, ['frame.html', 'frame.mjs', 'index.html'].map((n) => BASE + n));
+  assert.equal(w.caches.all.size, 0);
+  await w.request(BASE + 'runtime.mjs');
+  for (const name of ['frame.html', 'frame.mjs', 'runtime.mjs', ...NOTICES]) assert.ok(w.cache().map.has(BASE + name), name);
+  // A frame file that is lost later is kept again when it is next looked at.
+  w.cache().map.delete(BASE + 'frame.mjs');
+  await look();
+  assert.ok(w.cache().map.has(BASE + 'frame.mjs'));
+});
