@@ -392,7 +392,8 @@ test('a missing file is not asked for again',async t=>{
   await pass(t,1000);
   assert.equal(asked.filter(n=>n==='base/0.bin').length,1);
   assert.match(errors[0].message,/response 404/);
-  assert.equal(errors[0].network,undefined);
+  // The page must be able to tell it from the program's own errors.
+  assert.deepEqual([errors[0].network,errors[0].path],[true,'base/0.bin']);
 });
 
 test('a slow disk file is not cut off, and one that starts again is not either while it gets further',async t=>{

@@ -120,7 +120,9 @@ async function once(url, size, signal, optional, moved, late) {
       if (!response.redirected && optional && response.status === 404) return {absent:404};
       if (!response.redirected && AGAIN.includes(response.status))
         return {again:'status ' + response.status, status:response.status};
-      throw Error('Unexpected runtime response ' + response.status);
+      // Another answer in its place, such as a 404, will not get better in a
+      // minute. It is still the file that did not come, not the program.
+      throw lost(url, 'Unexpected runtime response ' + response.status);
     }
     if (!response.body) throw Error('Missing runtime response');
     reader = response.body.getReader();
