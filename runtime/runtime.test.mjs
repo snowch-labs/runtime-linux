@@ -12,13 +12,18 @@ const STUBS = {
     export const calls = [];
     export let prepared = null;
     export function setPrepared(fn) { prepared = fn; }
+    export const watchNetwork = (report) => ({report});
+    export let broken = null, watch = null, ready;
+    export function setReady(value) { ready = value; }
     export async function tryPrepared(root, fail, signal, spec, initialize) {
       calls.push(['tryPrepared', root, spec]);
       return prepared ? prepared(initialize) : null;
     }
     export async function bootProfile(name, root, fail, options) {
       calls.push(['bootProfile', name, root, Object.keys(options)]);
-      return {destroy: async () => calls.push(['destroy'])};
+      broken = fail;
+      watch = options.watch;
+      return {ready, destroy: async () => calls.push(['destroy'])};
     }`,
   'session.mjs': `
     import {calls} from './loader.mjs';
@@ -30,6 +35,10 @@ const STUBS = {
     export function connect(vm) {
       calls.push(['connect']);
       return {ready: vm.ready ?? Promise.resolve(), run: async (script) => {
+        if (script.includes('/device/timeout')) {
+          calls.push(['waitForDisk']);
+          return globalThis.diskReply ?? {status: 0, out: '3600\\n3600\\n'};
+        }
         if (!script.includes('bfd-plugins')) return {status: 0, out: 'ready'};
         calls.push(['hidePlugin']);
         return globalThis.pluginReply ?? {status: 0, out: 'liblto_plugin.so\\n'};
@@ -63,7 +72,8 @@ test('without a snapshot the runtime boots normally and never asks for one', asy
   assert.equal(runtime.snapshot(), null);
   const started = await runtime.launch(new AbortController().signal, assert.fail);
   assert.equal(started.restored, false);
-  assert.deepEqual(loader.calls, [['bootProfile', 'c-dev', dir, ['signal']], ['connect'], ['hidePlugin']]);
+  assert.deepEqual(loader.calls, [['bootProfile', 'c-dev', dir, ['signal', 'watch']], ['connect'], ['hidePlugin'],
+    ['waitForDisk']]);
 });
 
 test('a normal boot hides the LLVM linker plugin, or stops', async t => {
@@ -85,6 +95,40 @@ test('a normal boot stops when the LLVM plugin is still listed', async t => {
     await assert.rejects(runtime.launch(new AbortController().signal, assert.fail), /Linker plugin setup failed/);
     assert.deepEqual(loader.calls.map(call => call[0]), ['bootProfile', 'connect', 'hidePlugin', 'destroy']);
   }
+});
+
+test('a normal boot makes the guest wait for a slow disk, or stops', async t => {
+  const {loader, runtime} = await fixture(t);
+  assert.match(runtime.DISK_WAIT, /echo 3600 > "\$t"/);
+  globalThis.diskReply = {status: 0, out: '3600\n30\n'};
+  t.after(() => { delete globalThis.diskReply; });
+  await assert.rejects(runtime.launch(new AbortController().signal, assert.fail), /Disk setup failed/);
+  assert.deepEqual(loader.calls.map(call => call[0]), ['bootProfile', 'connect', 'hidePlugin', 'waitForDisk', 'destroy']);
+});
+
+test('a file that does not come during a normal boot ends the start with its reason', async t => {
+  const {loader, runtime} = await fixture(t);
+  loader.setReady(new Promise(() => {}));
+  const reason = Object.assign(Error('did not deliver'), {network: true});
+  const failed = [];
+  const starting = runtime.launch(new AbortController().signal, e => failed.push(e));
+  while (!loader.broken) await new Promise(resolve => setImmediate(resolve));
+  loader.broken(reason);
+  await assert.rejects(starting, e => e === reason);
+  assert.deepEqual(failed, []);
+  assert.equal(loader.calls.at(-1)[0], 'destroy');
+  // After the start, the same goes to the caller.
+  loader.setReady(undefined);
+  await runtime.launch(new AbortController().signal, e => failed.push(e));
+  loader.broken(reason);
+  assert.deepEqual(failed, [reason]);
+});
+
+test('the page\'s network listener reaches the loader', async t => {
+  const {loader, runtime} = await fixture(t);
+  const network = () => {};
+  await runtime.launch(new AbortController().signal, assert.fail, {network});
+  assert.equal(loader.watch.report, network);
 });
 
 test('the sealed descriptor goes to the loader unchanged, and a refusal boots normally', async t => {

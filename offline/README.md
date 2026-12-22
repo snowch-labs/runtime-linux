@@ -96,8 +96,8 @@ again. So:
   `offline-missing` when the device says it is offline.
 - Another try goes past the browser's HTTP cache. Chrome makes a second
   request wait for a stalled first one there.
-- The worker passes the loader's own requests on once. The loader has its
-  own limits.
+- The worker passes the loader's own requests on once. The loader has the
+  same limits (`runtime/loader.mjs`), during the start and after it.
 - `frame.html` and `frame.mjs` load before any of this runs. If one of them
   fails on a first visit, no ready message comes. The course page sees that,
   and can load the frame again. A kept copy comes from the worker.
@@ -207,7 +207,7 @@ What is checked, and when:
 
 - `save` and `verify` check the size and SHA-256 of every saved file.
 - Before a start with kept or saved files, the frame checks the SHA-256
-  of the six modules the start imports (`START_MODULES`) that the cache
+  of the eight files the start imports or builds from (`START_MODULES`) that the cache
   holds against the saved manifest, and refuses with `damaged` if one
   differs. These are a few small files. A module the cache lacks comes
   from the network.
@@ -246,14 +246,31 @@ A course page on the same origin sends `{type: 'connect'}` with a
 gets `{id, ok: true, result}`, or `{id, ok: false, code, error}`, and a
 save sends `{id, progress: [done, total]}` as it goes. Events have no
 `id`: `{event: 'crash', code, error, detail}` when Linux stops by itself
-after a start. `code` is `offline-missing` when a file was not on the
-device and the network failed (`detail.missing` names it), `withdrawn`
-when a late `status.json` says so, else `crash`.
-A waiting `run` ends with the same code and message.
+or while it starts. `code` is `offline-missing` when a file was not on the
+device and the network failed (`detail.missing` names it), `network` when
+a file never came although the device is online, `withdrawn` when a late
+`status.json` says so, else `crash`. A waiting `run` ends with the same
+code and message.
+
+`{event: 'network', state, path}` says that files are slow to come.
+`state` is `waiting` when a file has had no byte for 5 seconds or is tried
+again, and `ok` when files come again. It can come during the start and at
+any time after it, because Linux reads its disk as it needs it. If the
+file never comes, a `crash` event follows about a minute later.
+
+`hello` lists in `features` what a frame can do beyond the first version's
+commands: `console` (the commands `open` to `check` below), `interrupt`
+(`interrupt`, and `run` with `interrupt: true`) and `network` (the event).
+v0.2.0-rc.1 and rc.2 have no `features`. A page uses such a command only
+when its name is there. When it is not, it hides the control, or offers
+what that version can do: `stop` and then `start` in place of
+`interrupt`. A frame answers a command it does not have with the code
+`unknown`. A page passes over an event it does not know, and shows a
+general message for a code it does not know.
 
 | Command | Result |
 | --- | --- |
-| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true` |
+| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true`; `features`, above |
 | `status` | this version's row of `status.json`, or `reachable: false`; `memory`: the guest's memory and the emulator's WebAssembly memory in bytes while Linux runs, else `null` |
 | `usage` | `kept` and `total` (files and bytes) for this version, `saved`, `keep`, and `others`: every other runtime version's cache on this site, with what it holds |
 | `save` | counts of reused, fetched and replaced files, `complete`, errors, `code: 'quota'` when the device was full, `resumed`. Args: `{resume: true}` |
@@ -261,7 +278,14 @@ A waiting `run` ends with the same code and message.
 | `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. It does not stop a running Linux: with keeping on, the files the guest reads next are kept again at once, after the notices and the manifest. Stop Linux first, or turn keeping off, to keep nothing more. |
 | `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
 | `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
-| `run` | `{script, input}` run in the guest: `status`, `out`, `err` |
+| `run` | `{script, input}` run in the guest: `status`, `out`, `err`. With `interrupt: true`, `interrupt` reaches a program that handles Ctrl+C; this costs about 0.1 s |
+| `interrupt` | Ctrl+C. Linux and its files stay. It goes to the script of a `run`, or to a `check`, that is under way: the reply is `{interrupted, ended}`, and the `run` itself ends with `interrupted: true` and its status, 130 for a program that Ctrl+C ended. A script that has not ended after 2 seconds, or one run without `interrupt: true`, is killed: status 137. `{force: false}` kills nothing. With nothing of that kind under way, it goes to the program that `open` started, and the reply also has `answer`, as `more` gives it. A program that handles Ctrl+C goes on: `close` stops it |
+| `open` | `{directory, program, seconds}`: start a built program on a terminal of its own, to type into. One at a time. The reply, here and for `type`, `more`, `end` and `close`, is `{state, status, ms, out}`: `state` is `wait` (for a line), `run` (still running: call `more`), `exit`, `time` (it ran for `seconds`), `output` (it wrote 48 kB), `stop` or `gone`. `ms` is the time it ran. Waiting for the learner does not count |
+| `type` | `{line}`: type one line and Enter |
+| `more` | hear more from a program whose last state was `run` |
+| `end` | end the input, as Ctrl+D does |
+| `close` | stop the program |
+| `check` | `{directory, program, seconds, sets: [{lines, end}]}`: run a built program once for each input set. Each line is typed when the program waits for it. The reply has one result for each set: `state`, `status`, `ms`, `out`, `err` and `turns`, what it wrote before each line. After an interrupt, the set under way has `stop` and the rest `skip` |
 | `stop` | stops the runtime |
 | `estimate` | storage usage, quota and whether it is persistent |
 

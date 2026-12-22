@@ -92,13 +92,13 @@
     },
     {
       "name": "runtime-modules",
-      "title": "The project's own web files: loader, session, ping, guest and runtime modules",
+      "title": "The project's own web files: loader, session, ping, guest, console and runtime modules",
       "licences": ["MIT"],
-      "files": ["loader.mjs", "runtime.mjs", "session.mjs", "ping.mjs", "guest.mjs", "profile-data.mjs"],
+      "files": ["loader.mjs", "runtime.mjs", "session.mjs", "ping.mjs", "guest.mjs", "console.mjs", "console.c", "profile-data.mjs"],
       "optional": ["sw.js", "frame.html", "frame.mjs", "offline-manifest.json"],
       "notices": ["LICENSE"],
       "source": ["runtime-linux-source.tar.gz"],
-      "statement": "loader.mjs, session.mjs, ping.mjs and guest.mjs are copied unchanged from the course-and-lab-shared repository, except that the served loader.mjs starts with a three-line directions comment, under its MIT licence, the same terms as LICENSE. runtime.mjs and profile-data.mjs are this repository's own, also MIT, and so are the offline files sw.js, frame.html and frame.mjs, from offline/, and offline-manifest.json, which the build writes. The served runtime.mjs starts with the same comment. tools/capture/copies.txt in the source names the commit and path of each copy."
+      "statement": "session.mjs and ping.mjs are copied unchanged from the course-and-lab-shared repository, under its MIT licence, the same terms as LICENSE. loader.mjs and guest.mjs began as files of that repository, under the same licence, and are changed here; their first lines say what changed. The served loader.mjs starts with a three-line directions comment. runtime.mjs, console.mjs, console.c and profile-data.mjs are this repository's own, also MIT, and so are the offline files sw.js, frame.html and frame.mjs, from offline/, and offline-manifest.json, which the build writes. The served runtime.mjs starts with the same comment. tools/capture/copies.txt in the source names the commit and path of each copy."
     },
     {
       "name": "rc4-profiles",
@@ -139,10 +139,20 @@
       "source": ["supplement-source.tar", "supplement-README.md"]
     },
     {
+      "name": "terminal-helper",
+      "title": "The terminal helper (/tmp/lab-console/console), built from console.c. It runs only inside the snapshot, and types into a learner's program.",
+      "statement": "console.c is this repository's own, under the MIT licence in LICENSE, and is served beside this version's other files. The TinyCC in the snapshot built it while the snapshot was captured. It uses the guest's own C library, which is not part of it. The C library's start-up files crt1.o, crti.o and crtn.o, from the guest's Debian package libc6-dev, are linked in. They are part of glibc, under the LGPL, version 2.1 or later, with glibc's permission to link start-up files into any program without its conditions. Their source is in the base source.",
+      "requires_base": true,
+      "licences": ["MIT", "LGPL-2.1-or-later"],
+      "files": ["prepared.gz"],
+      "notices": ["LICENSE"],
+      "source": ["runtime-linux-source.tar.gz", "complete-corresponding-source.tar.gz"]
+    },
+    {
       "name": "snapshot",
       "title": "The fast-start snapshot: saved machine state after boot, holding every component of the guest and the supplement",
       "statement": "The snapshot is captured once and released by its reviewed SHA-256. It is saved after one throwaway GCC build of a small program that is part of this repository's capture script, never a course file, so the guest's page cache holds copies of GCC, binutils and glibc files from the guest disk. Those are guest components listed here, with their source in the base source. Its source is the source of every component it holds, and this repository's capture scripts and configuration at the release commit. It holds no course files.",
-      "includes": ["linux", "init", "guest-base", "guest-c-dev", "firmware", "supplement", "tinycc-library", "session-helper"],
+      "includes": ["linux", "init", "guest-base", "guest-c-dev", "firmware", "supplement", "tinycc-library", "session-helper", "terminal-helper"],
       "licences": [],
       "files": ["prepared.gz"],
       "notices": [],

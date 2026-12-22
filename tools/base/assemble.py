@@ -44,7 +44,7 @@ import tempfile
 
 import fetch
 
-VERSION = 'v0.2.0-rc.2'
+VERSION = 'v0.2.0-rc.3'
 SHARED = 'https://github.com/snowch-labs/course-and-lab-shared/releases/download/'
 SOURCE = 'complete-corresponding-source.tar'
 BUNDLE = 'complete-offline-release.tar'
@@ -65,10 +65,11 @@ MEMBER = 'course-and-lab-shared/linux/' + SOURCE + '.gz'
 BASE = (790303732, 'ad14eda8be42ba91b8c35626e9b8aba6dd160884ef2262201fd6e680023a7613')
 # The release file name is an open owner decision. This keeps the RC.7 name.
 BASE_NAME = SOURCE + '.gz'
-# Where rc.4's notices and licence texts are: its release page, shared's
-# Pages copy of the rc.4 runtime, and the offline bundle (pinned above).
+# Where rc.4's notices and licence texts are: its release page, and the
+# offline bundle there (pinned above), which holds them as files. This build
+# needs that bundle, so it stays. Not shared's Pages copy of the rc.4 runtime:
+# it goes away with that version.
 RELEASE_PAGE = 'https://github.com/snowch-labs/course-and-lab-shared/releases/tag/v0.1.0-rc.4'
-PAGES = 'https://snowch-labs.github.io/course-and-lab-shared/linux/site/'
 LIMIT = 1_000_000_000
 NUMBER = '(?:0|[1-9][0-9]*)'
 VERSION_FORM = re.compile(fr'v{NUMBER}\.{NUMBER}\.{NUMBER}(?:-rc\.{NUMBER})?')
@@ -187,8 +188,8 @@ def rc4():
     bundle_url, bundle_size, bundle_pin = FILES[BUNDLE]
     return {
         'source': {'name': SOURCE, 'url': url, 'bytes': size, 'sha256': pin, 'release': RELEASE_PAGE},
-        'notices': {'page': PAGES + 'index.html', 'release': RELEASE_PAGE},
-        'licences': {'page': PAGES + 'terms.html',
+        'notices': {'page': RELEASE_PAGE, 'release': RELEASE_PAGE},
+        'licences': {'page': RELEASE_PAGE,
                      'bundle': {'name': BUNDLE, 'url': bundle_url, 'bytes': bundle_size, 'sha256': bundle_pin,
                                 'members': ['site/index.html', 'site/terms.html', 'site/licences/']}},
     }

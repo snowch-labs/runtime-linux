@@ -283,7 +283,8 @@ export async function verify(base, manifest, cache) {
 // The modules a start imports. The loader checks the SHA-256 of every other
 // file it fetches against profile-data.mjs, so checking these against the
 // saved manifest before a start covers every file the start runs.
-export const START_MODULES = ['runtime.mjs', 'loader.mjs', 'profile-data.mjs', 'session.mjs', 'guest.mjs', 'ping.mjs'];
+export const START_MODULES = ['runtime.mjs', 'loader.mjs', 'profile-data.mjs', 'session.mjs', 'guest.mjs', 'ping.mjs',
+  'console.mjs', 'console.c'];
 
 // Return the start modules whose saved bytes differ from the saved manifest.
 // A module the copy does not hold comes from the network, as any missing file.
@@ -348,6 +349,13 @@ export async function held(base, manifest, cache) {
 export const totals = (manifest) => ({files: manifest.files.length,
   bytes: manifest.files.reduce((sum, f) => sum + f.size, 0)});
 
+// What this frame can do beyond the first version's commands. A page uses a
+// command only when its name is here:
+// - console: type into a running program (open, type, more, end, close, check);
+// - interrupt: Ctrl+C (interrupt, and run with interrupt: true);
+// - network: the event {event: 'network', state, path} while files do not come.
+export const FEATURES = Object.freeze(['console', 'interrupt', 'network']);
+
 // Plain words for a runtime that stopped by itself after it started.
 // missing: the files the worker could not get, because the network failed.
 export function crashed(error, missing = [], online = true, where = () => null) {
@@ -365,6 +373,12 @@ export function crashed(error, missing = [], online = true, where = () => null) 
       error: 'Linux stopped. It needs a file that is not on this device' + which +
         ', and the network could not be reached. Connect to the internet, then start Linux again.'};
   }
+  // The loader's own mark: a file did not come, although it was tried again.
+  if (error?.network === true) {
+    return {code: 'network', detail: {missing: [error.path], cause},
+      error: 'Linux stopped. The network did not deliver a file that it needs (' + error.path + '). Check your ' +
+        'connection, then start Linux again.'};
+  }
   return {code: 'crash', detail: {cause}, error: 'Linux stopped unexpectedly (' + cause + '). Start Linux again.'};
 }
 
@@ -380,7 +394,7 @@ class Refused extends Error {
 }
 
 // The frame's commands. env: {base, version, runtime, caches, fetcher,
-// activated, importRuntime, storage, emit, missing, online, settle}.
+// activated, importRuntime, importConsole, storage, emit, missing, online, settle}.
 // activated() says whether the learner just acted. emit(event) sends an
 // event to every connected port. missing() lists the files the worker could
 // not get. settle() waits for late worker messages.
@@ -456,6 +470,47 @@ export function commands(env) {
     if (running === current && !judged.start) await crash(new Refused('withdrawn',
       judged.notice || 'This version was withdrawn.', judged));
   }
+  // Run a script when the one before it has ended. signals: see guest.mjs.
+  // reach: whether an interrupt goes to this script, and not to the program
+  // that is open on a terminal.
+  function inTurn(script, input, {signals = false, reach = signals} = {}, current = running) {
+    // A command of a Linux that has just stopped by itself gets that reason.
+    if (current?.crashing) return current.ended;
+    if (!current || running !== current) return Promise.reject(new Refused('not-started', 'Start the runtime first.'));
+    const {guest, ended} = current;
+    // A crash stops the guest, which ends the run with "Stopped": give the
+    // crash's own reason instead.
+    const one = async () => {
+      current.reach = reach;
+      try {
+        return await guest.run(script, input, {signals});
+      } catch (error) {
+        if (current.crashing) await ended;
+        throw error;
+      } finally {
+        current.reach = false;
+      }
+    };
+    const job = queue.then(() => Promise.race([one(), ended]));
+    queue = job.catch(() => {});
+    return job;
+  }
+  // Typed input (console.mjs): one learner program on a terminal. Its commands
+  // take turns with run(), and end with a crash as a run does.
+  async function terminal(name, args = {}) {
+    if (!running) throw new Refused('not-started', 'Start the runtime first.');
+    const current = running;
+    current.console ??= env.importConsole().then(({createConsole, source}) => createConsole({source,
+      guest: {run: (script, input, options) => inTurn(script, input, options, current)},
+      // The snapshot holds the guest part built. After a normal boot, which has
+      // no TinyCC, GCC builds it at the first program.
+      built: current.restored,
+      compile: (from, to) => 'gcc -std=gnu17 -O1 -o ' + to + ' ' + from}));
+    current.console.catch(() => { current.console = null; });
+    const answer = await (await current.console)[name](args);
+    if (name !== 'check') current.program = answer.state === 'wait' || answer.state === 'run';
+    return answer;
+  }
   // The plain-words report for a failure, once the worker's message about a
   // missing file has had a moment (env.settle) to arrive.
   async function explain(error) {
@@ -470,7 +525,8 @@ export function commands(env) {
       const {saved, kept, manifest, cache} = await state();
       const sets = manifest ? Object.fromEntries(Object.entries(await setsHeld(base, manifest, cache))
         .map(([name, set]) => [name, set.saved])) : {};
-      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets};
+      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets,
+        features: [...FEATURES]};
     },
     async status() {
       const read = await readStatus(base, version, env.fetcher);
@@ -577,13 +633,14 @@ export function commands(env) {
       const fail = (e) => admitted ? void crash(e) : void (failure = String(e?.message || e));
       let launched;
       try {
-        launched = await runtime.launch(owner.signal, fail);
+        launched = await runtime.launch(owner.signal, fail,
+          {network: (state) => env.emit?.({event: 'network', ...state})});
       } catch (error) {
         // A file missing while Linux starts, as offline when a normal boot
         // needs a file that was not kept or saved: the same plain words and
         // event as a crash after the start.
         const report = await explain(error);
-        if (report.code !== 'offline-missing') throw error;
+        if (!['offline-missing', 'network'].includes(report.code)) throw error;
         env.emit?.({event: 'crash', ...report});
         throw new Refused(report.code, report.error, report.detail);
       }
@@ -597,20 +654,37 @@ export function commands(env) {
       return {version, restored, saved, kept, status: judged, checked, fallback: failure};
     },
     // Run a shell script in the guest. One at a time. A crash ends it.
-    run({script, input = ''}) {
-      if (!running) return Promise.reject(new Refused('not-started', 'Start the runtime first.'));
+    // interrupt: true lets Ctrl+C reach a program that handles it.
+    run: ({script, input = '', interrupt = false}) =>
+      inTurn(String(script), String(input), {signals: interrupt === true, reach: true}),
+    // Ctrl+C. Linux and its files stay. It goes to the script or the check
+    // that is running, which then ends its own command, or else to the
+    // program that is open on the terminal. A script that does not end is
+    // killed after two seconds, unless force is false; a program on the
+    // terminal is left to go on, and `close` stops it.
+    async interrupt({force = true} = {}) {
       const current = running;
-      const {guest, ended} = current;
-      // A crash stops the guest, which ends the run with "Stopped": give the
-      // crash's own reason instead.
-      const one = () => guest.run(String(script), String(input)).catch(async (error) => {
-        if (current.crashing) await ended;
-        throw error;
-      });
-      const job = queue.then(() => Promise.race([one(), ended]));
-      queue = job.catch(() => {});
-      return job;
+      if (current?.reach) return current.guest.interrupt({force: force !== false});
+      if (!current?.program) return {interrupted: false, ended: true};
+      const answer = await terminal('interrupt');
+      return {interrupted: answer.state !== 'gone', ended: !current.program, answer};
     },
+    // Start a built program on a terminal: {directory, program, seconds}.
+    // seconds counts only the time the program runs, not the time it waits for
+    // input. Each reply is {state, status, ms, out}: state is wait, run, exit,
+    // time, output, stop or gone (console.c says what each means).
+    open: (args) => terminal('open', args),
+    // Type one line and Enter: {line}.
+    type: (args) => terminal('type', args),
+    // Hear more from a program whose last state was run.
+    more: (args) => terminal('more', args),
+    // End the input, as Ctrl+D does on a terminal.
+    end: (args) => terminal('end', args),
+    // Stop the program. Linux stays.
+    close: () => terminal('close'),
+    // Run a built program on input sets: {directory, program, seconds, sets:
+    // [{lines, end}]}. The reply has one result for each set.
+    check: (args) => terminal('check', args),
     async stop() {
       if (!running) return {stopped: false};
       const {guest, owner} = running;
@@ -725,6 +799,11 @@ function page() {
     importRuntime: async () => {
       if (await ready) await controlled(navigator.serviceWorker);
       return loadRuntime(base);
+    },
+    importConsole: async () => {
+      const [{createConsole}, {buffer}] = await Promise.all([import(new URL('console.mjs', base).href),
+        download(new URL('console.c', base).href)]);
+      return {createConsole, source: new TextDecoder().decode(buffer)};
     },
   });
   const button = document.getElementById('save');

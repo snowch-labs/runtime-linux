@@ -3,7 +3,8 @@
 //
 // Ported from shared's templates/browser-linux/site/guest.mjs at
 // e1382c1aeb0f15947f680edb66516131026f79d4, under shared's MIT licence.
-// Changed from that file: PRELUDE, with PYTHONDONTWRITEBYTECODE=1.
+// Changed from that file: PRELUDE, with PYTHONDONTWRITEBYTECODE=1. In
+// v0.2.0-rc.3: interrupt(), with the process id that every script records.
 const encoder = new TextEncoder();
 const decode = text => new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
 
@@ -12,8 +13,32 @@ const decode = text => new TextDecoder().decode(Uint8Array.from(atob(text), c =>
 // cuts a large one short, so a later Python run fails to read it.
 export const PRELUDE = 'ulimit -f 96\nexport PYTHONDONTWRITEBYTECODE=1\n';
 
+// The agent keeps a run's files here, by id, and removes them after its reply.
+const FOLDER = '/run/lab/agent/';
+// The agent gives each script a session of its own. The script's first act is
+// to record its process id, which is the session's id, for interrupt().
+const record = id => 'echo $$ > ' + FOLDER + id + '.pid\n';
+const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
+// The agent starts a script in the background, so its shell and all it starts
+// ignore SIGINT and SIGQUIT, and a shell cannot undo that by itself. This
+// starts the script again with both as a terminal gives them.
+const asOnTerminal = script => 'exec env --default-signal=INT,QUIT sh -c ' + quote(script);
+
+// Send a signal to every process of a run's session, from the guest's other
+// serial line. It uses the shell's own commands only, so it needs nothing from
+// the disk. A program started with timeout has a process group of its own, so
+// a signal to one group would miss it. The script may not have recorded its
+// id yet, so this waits up to a second for it. It is one line with no output.
+export const signalSession = (id, name) => ' (f=' + FOLDER + id + '.pid; for i in 1 2 3 4 5 6 7 8 9 10; do ' +
+  '[ -s $f ] && break; sleep 0.1; done; read -r s < $f || exit; for p in /proc/[0-9]*; do ' +
+  '{ read -r l < $p/stat; } || continue; set -- ${l##*) }; [ "$4" = "$s" ] && kill -' + name +
+  ' ${p#/proc/}; done) > /dev/null 2>&1\n';
+
+// How long a script may take to end after an interrupt before it is killed.
+export const GRACE_MS = 2000;
+
 export function connect(vm) {
-  let sequence = 0, pending, line = '';
+  let sequence = 0, pending, line = '', job = null;
   vm.add_listener('serial1-output-byte', byte => {
     if (byte === 10) {
       if (pending && line.startsWith(pending.prefix)) pending.finish(line);
@@ -37,17 +62,56 @@ export function connect(vm) {
   return {
     ready: wait('AGENT-READY'),
     close() { pending?.cancel('Stopped'); return vm.destroy(); },
-    async run(script, input = '') {
+    // signals: true gives the script and its programs SIGINT as a terminal
+    // does, so that interrupt() reaches a program that handles it. It costs
+    // about 0.1 s. Without it most programs ignore SIGINT, so interrupt()
+    // kills the script at once.
+    async run(script, input = '', {signals = false} = {}) {
       const id = 'lesson' + ++sequence;
-      for (const [type, value] of [['S', PRELUDE + script], ['I', input]]) {
-        const data = btoa(String.fromCharCode(...encoder.encode(value)));
-        for (let i = 0; i < data.length; i += 1024)
-          await wait('A ' + id, type + ' ' + id + ' ' + data.slice(i, i + 1024));
+      const mine = {id, signals, started: false, interrupted: false};
+      mine.done = new Promise(resolve => { mine.end = resolve; });
+      job = mine;
+      try {
+        const text = PRELUDE + record(id) + (signals ? asOnTerminal(script) : script);
+        for (const [type, value] of [['S', text], ['I', input]]) {
+          const data = btoa(encoder.encode(value).reduce((all, byte) => all + String.fromCharCode(byte), ''));
+          for (let i = 0; i < data.length; i += 1024)
+            await wait('A ' + id, type + ' ' + id + ' ' + data.slice(i, i + 1024));
+        }
+        // Interrupted before it started: it does not start.
+        if (mine.interrupted) return {status: 130, expired: false, out: '', err: '', interrupted: true};
+        mine.started = true;
+        const reply = await wait('R ' + id + ' ', 'X ' + id + ' 480');
+        const [, , status, expired, stdout, stderr, end] = reply.split(' ');
+        if (end !== '.') throw Error('Incomplete Linux reply');
+        return {status: Number(status), expired: expired === '1', out: decode(stdout), err: decode(stderr),
+          ...(mine.interrupted ? {interrupted: true} : {})};
+      } finally {
+        if (job === mine) job = null;
+        mine.end();
       }
-      const reply = await wait('R ' + id + ' ', 'X ' + id + ' 480');
-      const [, , status, expired, stdout, stderr, end] = reply.split(' ');
-      if (end !== '.') throw Error('Incomplete Linux reply');
-      return {status: Number(status), expired: expired === '1', out: decode(stdout), err: decode(stderr)};
+    },
+    // Ctrl+C for the script that run() is waiting for. Linux, its files and
+    // the script's output stay, and run() resolves with the script's own
+    // status, 130 when SIGINT ended it. A script that has not ended after
+    // GRACE_MS, or that runs without signals: true, is killed: status 137.
+    // With force: false nothing is killed, as a terminal leaves a program
+    // that handles Ctrl+C. Resolves to {interrupted, ended}.
+    async interrupt({force = true} = {}) {
+      const mine = job;
+      if (!mine) return {interrupted: false, ended: true};
+      mine.interrupted = true;
+      const kind = force && !mine.signals ? 'KILL' : 'INT';
+      if (mine.started) vm.serial0_send(signalSession(mine.id, kind));
+      let timer;
+      const late = new Promise(resolve => { timer = setTimeout(resolve, GRACE_MS, true); });
+      const waiting = await Promise.race([mine.done, late]);
+      clearTimeout(timer);
+      if (!waiting) return {interrupted: true, ended: true};
+      if (!force) return {interrupted: true, ended: false};
+      if (mine.started) vm.serial0_send(signalSession(mine.id, 'KILL'));
+      await mine.done;
+      return {interrupted: true, ended: true};
     }
   };
 }

@@ -15,7 +15,7 @@
 //   helper file.
 // - guest.mjs sits in this folder, not in its parent.
 // - launch() falls back to a normal boot with the same loader.
-import {bootProfile,tryPrepared} from './loader.mjs';
+import {bootProfile,tryPrepared,watchNetwork} from './loader.mjs';
 import * as data from './profile-data.mjs';
 import {initializeSession} from './session.mjs';
 import {connect} from './guest.mjs';
@@ -53,6 +53,21 @@ export async function hidePlugin(guest) {
     throw Error('Linker plugin setup failed: ' + JSON.stringify(r).slice(0, 400));
 }
 
+// How long the guest waits for one disk read, in seconds. Linux's own limit is
+// 30: it then resets the disk and reads again, although the block may be on
+// its way over a slow network. The loader decides when a file has failed, and
+// stops Linux then, so the guest waits longer than any download that still
+// moves is likely to take. The capture sets this before it saves the
+// snapshot, and launch() after a normal boot.
+export const DISK_WAIT = 'set -e; for t in /sys/block/sd?/device/timeout; do echo 3600 > "$t"; done; ' +
+  'cat /sys/block/sd?/device/timeout';
+
+export async function waitForDisk(guest) {
+  const r = await guest.run(DISK_WAIT);
+  if (r.status || r.expired || r.out !== '3600\n3600\n')
+    throw Error('Disk setup failed: ' + JSON.stringify(r).slice(0, 400));
+}
+
 // The sealed descriptor, or null when this folder has no snapshot.
 export function snapshot() {
   if (data.hosted === undefined) return null;
@@ -65,7 +80,7 @@ export function snapshot() {
 
 // Resolve to {vm, guest} after a verified restore, or null for a normal boot.
 // Owner cancellation propagates.
-export async function restore(fail, signal) {
+export async function restore(fail, signal, watch) {
   const spec = snapshot();
   if (!spec) return null;
   let guest;
@@ -83,27 +98,43 @@ export async function restore(fail, signal) {
     const probe = await guest.run('printf ready');
     if (probe.expired || probe.status || probe.out !== 'ready') throw Error('Agent probe failed');
     attempt.throwIfAborted();
-  });
+  }, undefined, watch);
   return vm ? {vm, guest} : null;
 }
 
 // Restore when allowed and accepted, otherwise boot normally.
 // Resolves to {vm, guest, restored}. A normal boot has GCC but not TinyCC.
-// Both hide the LLVM linker plugin: the snapshot has it hidden already.
-export async function launch(signal, fail, {prepared = true} = {}) {
+// Both hide the LLVM linker plugin and lengthen the disk wait: the snapshot
+// has both already. network({state, path}) hears 'waiting' when a file has
+// not moved for a few seconds or is tried again, and 'ok' when files come
+// again, during the start and later. When a file does not come at all, the
+// error has network: true, here or in fail().
+export async function launch(signal, fail, {prepared = true, network} = {}) {
+  const watch = watchNetwork(network);
   if (prepared) {
-    const ready = await restore(fail, signal);
+    const ready = await restore(fail, signal, watch);
     if (ready) return {...ready, restored: true};
   }
   signal.throwIfAborted();
-  const vm = await bootProfile('c-dev', root, fail, {signal});
+  // A file that does not come while Linux boots ends the start at once, with
+  // its reason, and not with the guest's own time limit.
+  let started = false, stop;
+  const stopped = new Promise((_, reject) => { stop = reject; });
+  stopped.catch(() => {});
+  const broken = (error) => started ? fail(error) : stop(error);
+  const vm = await bootProfile('c-dev', root, broken, {signal, watch});
   const guest = connect(vm);
-  try {
+  const setUp = async () => {
     await guest.ready;
     await hidePlugin(guest);
+    await waitForDisk(guest);
+  };
+  try {
+    await Promise.race([setUp(), stopped]);
   } catch (error) {
     await vm.destroy();
     throw error;
   }
+  started = true;
   return {vm, guest, restored: false};
 }
