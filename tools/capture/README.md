@@ -68,10 +68,13 @@ for one core.
      unsigned long long to and from double, `alloca`); GCC builds and runs
      a program; `ar`, `ranlib` and `nm` make and list a static library;
      Python runs twice; GDB runs Python; the terminal helper in the
-     snapshot is byte for byte what the served `console.c` and TinyCC make;
+     snapshot is byte for byte what the served `console.c` and TinyCC make, with and
+     without `libtcc1.a`, so nothing of that library is in it;
      it types into a program, sends it Ctrl+C and runs it on two input
-     sets; an interrupt ends a script with status 130, and kills one that
-     ignores it, with its files left in place;
+     sets; the time limit ends a program whose child loops while it asks;
+     an interrupt ends a script with status 130, and kills one that
+     ignores it and one that starts processes without end, with its files
+     left in place;
    - loopback, hosted path, with Chrome's network throttle at 10 Mbit/s
      and 40 ms: still restores. The loader gives up a file only when no
      byte comes for about a minute, over several tries, and a restore after

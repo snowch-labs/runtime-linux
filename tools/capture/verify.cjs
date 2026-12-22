@@ -40,6 +40,12 @@ const HELPED = '#include <stdio.h>\n#include <stdarg.h>\n#include <alloca.h>\n#i
 const ASKS = '#include <stdio.h>\nint main(void) { int n; printf("Number: ");\n' +
   '  while (scanf("%d", &n) != 1) { getchar(); printf("Again: "); }\n' +
   '  printf("Got %d.\\n", n); while (n == 7) { } return 0; }\n';
+// Asks too, while a child of its own loops.
+const BUSY = '#include <stdio.h>\n#include <unistd.h>\nint main(void) { int n; if (!fork()) for (;;) { }\n' +
+  '  printf("Number: "); fflush(stdout); scanf("%d", &n); return 0; }\n';
+// Starts processes without end, each of which starts the next and ends. All
+// ignore Ctrl+C. It stops by itself after 60 seconds if nothing else ends it.
+const STORM = 'trap "" INT\n[ $(cut -d. -f1 /proc/uptime) -lt $1 ] || exit\nsh /tmp/storm $1 &\n';
 const HELPED_OUT = '6 18446744073709551616 10000000000000000000 alloca\n';
 
 // A throwaway certificate for the local HTTPS server. It is never kept.
@@ -60,7 +66,7 @@ function certificate() {
 // LLVM linker plugin is hidden. more: also make a static library with ar,
 // ranlib and nm, run Python twice and run GDB's Python. asks: also type into
 // a program, stop one with Ctrl+C, check one on input sets, and stop a script.
-async function exercise({folder, helped, more, asks}) {
+async function exercise({folder, helped, more, asks, busy, storm}) {
   const runtime = await import(folder + 'runtime.mjs');
   const owner = new AbortController();
   let failure = null;
@@ -79,9 +85,11 @@ async function exercise({folder, helped, more, asks}) {
       const source = await (await fetch(folder + 'console.c')).text();
       if (restored) {
         // The helper in the snapshot is what this version's console.c and
-        // TinyCC make.
+        // TinyCC make, and holds nothing of libtcc1.a: without that library
+        // it has the same bytes (components.json says so).
         const again = await guest.run('cat > /tmp/again.c && cd /tmp && ' + runtime.tinycc.command +
-          ' -o again again.c' + runtime.tinycc.libraries + ' && cmp again ' + TOOL + ' && stat -c %s again && sha256sum < again',
+          ' -o again again.c' + runtime.tinycc.libraries + ' && cmp again ' + TOOL + ' && ' + runtime.tinycc.command +
+          ' -o bare again.c' + runtime.tinycc.libraries.replace(' /tmp/tiny/libtcc1.a', '') + ' && cmp bare again && stat -c %s again && sha256sum < again',
         source);
         result.helper_rebuilt = {status: again.status, out: again.out, err: again.err.slice(0, 400)};
       }
@@ -111,6 +119,21 @@ async function exercise({folder, helped, more, asks}) {
         const r = await run;
         result.interrupts.push([r.status, r.out, r.interrupted]);
       }
+      // The limit counts a child that loops while the program asks.
+      const slow = await guest.run('cat > /tmp/busy.c && gcc -o /tmp/busy /tmp/busy.c', busy);
+      if (slow.status) throw Error(slow.err);
+      const first = await terminal.open({directory: '/tmp', program: './busy', seconds: 2});
+      await new Promise((done) => setTimeout(done, 4000));
+      const last = await terminal.more();
+      result.busy = [first.state, first.out, last.state, last.ms < 3000,
+        (await guest.run('for p in /proc/[0-9]*; do read -r n < $p/comm && [ "$n" = busy ] && echo $p; done')).out];
+      const wild = guest.run('cat > /tmp/storm; set -- $(($(cut -d. -f1 /proc/uptime) + 60)); ' +
+        'timeout 70 sh -c \'trap "" INT; sh /tmp/storm \'$1\'; while :; do sleep 1; done\'', storm, {signals: true});
+      await new Promise((done) => setTimeout(done, 3000));
+      const asked = performance.now();
+      const answer = await guest.interrupt();
+      result.storm = [answer.ended, performance.now() - asked < 9000, answer.ended && (await wild).status,
+        answer.ended && (await guest.run('echo next')).out];
       result.files_stay = (await guest.run('ls /tmp/asks')).out;
     }
     if (restored) {
@@ -171,7 +194,7 @@ async function check(browser, {name, origin, folder, server, expect, throttle, m
         downloadThroughput: throttle * 1e6 / 8, uploadThroughput: throttle * 1e6 / 8});
     }
     const result = await page.evaluate(exercise, {folder: origin + folder, helped: HELPED, more: Boolean(more),
-      asks: asks && ASKS});
+      asks: asks && ASKS, busy: BUSY, storm: STORM});
     const served = server.log.slice(from).map((row) => row.path);
     const faults = server.log.slice(from).filter((row) => row.fault).length;
     const report = {case: name, faults, origin, folder, ...result,
@@ -193,6 +216,8 @@ async function check(browser, {name, origin, folder, server, expect, throttle, m
         ['exit', 0, ['Number: ', 'Again: ', 'Got 2.\n']]], name + ': input sets');
       assert.deepEqual(result.interrupts, [[130, 'on\n', true], [137, 'on\n', true], [137, 'on\n', true]],
         name + ': interrupts');
+      assert.deepEqual(result.busy, ['run', 'Number: ', 'time', true, ''], name + ': a child that loops');
+      assert.deepEqual(result.storm, [true, true, 137, 'next\n'], name + ': processes without end');
       assert.equal(result.files_stay, 'program\n');
       if (expect.restored) assert.equal(result.helper_rebuilt.status, 0, 'The helper is not what console.c makes: ' +
         JSON.stringify(result.helper_rebuilt));
