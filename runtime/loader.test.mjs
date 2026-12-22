@@ -77,7 +77,7 @@ test('only matched private state is fetched and owner abort never turns into a r
     assert.equal(await run(change),null);
   assert.equal(fetch.mock.callCount(),0);
   assert.equal(await run(),null);
-  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(fetch.mock.callCount(),2,'a wrong file is asked for once more');
   fetch.mock.mockImplementation(()=>new Promise(()=>{}));
   const pending=run();
   owner.abort();
@@ -119,7 +119,7 @@ test('raw state requires a matching length, digest and the local machine',async 
     fetch.mock.mockImplementation(async()=>new Response(body));
     assert.equal(await attempt({}),null);
   }
-  assert.equal(fetch.mock.callCount(),3);
+  assert.equal(fetch.mock.callCount(),6);
   assert.equal(fetch.mock.calls[0].arguments[0].pathname,'/prepared.bin');
 });
 
@@ -159,14 +159,21 @@ async function restoring(t) {
   return api;
 }
 
-// Let time pass in small steps. Digests and imports take real time, so a
-// step waits for a moment of it too.
-const real=globalThis.setTimeout;
+// Let time pass in small steps. Digests and the import of the stand-in for the
+// emulator take real time, so a step waits until none is under way.
+const real=globalThis.setTimeout, digest=crypto.subtle.digest.bind(crypto.subtle);
+let work=0;
+crypto.subtle.digest=async(...args)=>{
+  work++;
+  try { return await digest(...args); } finally { work--; }
+};
 async function pass(t,ms,step=250) {
   for(let at=0;at<ms;at+=step){
     t.mock.timers.tick(step);
-    await new Promise(resolve=>real(resolve,1));
-    await flush();
+    do {
+      await new Promise(resolve=>real(resolve,1));
+      await flush();
+    } while(work);
   }
 }
 
@@ -213,6 +220,7 @@ test('a slow but steady restore is not cut off',async t=>{
   const chunks=6, gap=TRY_MS-1000;
   let signal, sent=0, abortedWhileSending=false;
   const fetch=t.mock.method(globalThis,'fetch',async(_,options)=>{
+    if(sent===chunks)return new Response('x');
     signal=options.signal;
     return new Response(new ReadableStream({
       pull(controller) {
@@ -225,7 +233,7 @@ test('a slow but steady restore is not cut off',async t=>{
       },
     }));
   });
-  // The digest does not match the stream, so the attempt ends after it
+  // The digest does not match the stream, so the attempt ends soon after it
   // reads every byte: what counts is that it was not cut off before.
   const spec={machine:machineKey(),sha256:sha(Buffer.from('other')),bytes:chunks,raw:chunks,encoding:'raw'};
   const pending=tryPrepared('./',assert.fail,new AbortController().signal,spec,assert.fail);
@@ -233,11 +241,13 @@ test('a slow but steady restore is not cut off',async t=>{
     await flush();
     t.mock.timers.tick(gap);
   }
-  assert.equal(await pending,null);
+  await flush();
   assert.equal(sent,chunks);
   assert.equal(abortedWhileSending,false);
   assert.ok(chunks*gap>QUIET_MS,'the whole read takes longer than any limit without a byte');
   assert.equal(fetch.mock.callCount(),1,'and was never started again');
+  await pass(t,2000);
+  assert.equal(await pending,null);
 });
 
 test('steady progress past the overall limit gives up',async t=>{
@@ -290,8 +300,10 @@ async function emulated(t) {
   // is loaded at once and keeps its options.
   globalThis.emulator=null;
   t.after(()=>{delete globalThis.emulator;});
-  t.mock.method(URL,'createObjectURL',()=>'data:text/javascript,'+encodeURIComponent(
-    'export class V86 { constructor(o) { this.options=o; globalThis.emulator=this; }'+
+  globalThis.built=()=>{work--;};
+  t.after(()=>{delete globalThis.built;work=0;});
+  t.mock.method(URL,'createObjectURL',()=>(work++,'data:text/javascript,')+encodeURIComponent(
+    'export class V86 { constructor(o) { built(); this.options=o; globalThis.emulator=this; }'+
     ' add_listener(name,fn) { if(name==="emulator-loaded") queueMicrotask(fn); } async destroy() {} }'));
   t.mock.method(URL,'revokeObjectURL',()=>{});
   const asked=[], net={answer:()=>{}}, said=[], errors=[];
@@ -498,4 +510,48 @@ test('a pack that cannot be fetched at all is done without; a needed file is not
   const failed=assert.rejects(boot('c-dev','./',assert.fail),e=>e.network===true&&/Failed to fetch/.test(e.message));
   await pass(t,20000);
   await failed;
+});
+
+// What a Wi-Fi network's sign-in page looks like to the loader.
+const page=()=>new Response('<!doctype html><title>Sign in</title>');
+
+test('a wrong file with status 200 is asked for once more, past a kept copy',async t=>{
+  const {launch,read,net,block,errors,asked,said}=await emulated(t);
+  const how=[];
+  const wrong={'prepared.bin':page,'c-dev.json':()=>new Response('{}'),'base/0.bin':()=>new Response('risk')};
+  net.answer=(name,options,n)=>{
+    how.push([name,n,options.cache]);
+    return n===1?wrong[name]?.():undefined;
+  };
+  let vm, bytes;
+  launch().then(r=>{vm=r;});
+  await pass(t,5000);
+  assert.ok(vm,'the fast start still works');
+  read().then(b=>{bytes=b;});
+  await pass(t,2000);
+  assert.equal(new TextDecoder().decode(bytes),block);
+  assert.deepEqual(errors,[]);
+  for(const name of Object.keys(wrong))
+    assert.deepEqual(how.filter(([n])=>n===name),[[name,1,'no-store'],[name,2,'reload']]);
+  assert.equal(said.at(-1).state,'ok');
+});
+
+test('a file that is wrong again is the network\'s fault, not the program\'s',async t=>{
+  const {launch,read,net,errors,asked}=await emulated(t);
+  await launch();
+  net.answer=name=>name==='base/0.bin'?page():undefined;
+  read();
+  await pass(t,2000);
+  assert.deepEqual(errors.map(e=>[e.network,e.path]),[[true,'base/0.bin']]);
+  assert.equal(asked.filter(n=>n==='base/0.bin').length,2);
+});
+
+test('a busy server does not end a fast start',async t=>{
+  const {launch,net,asked}=await emulated(t);
+  net.answer=(name,options,n)=>name==='prepared.bin'&&n<6?new Response('',{status:429}):undefined;
+  let result;
+  launch().then(r=>{result=r;});
+  await pass(t,50000);
+  assert.equal(asked.filter(n=>n==='prepared.bin').length,6);
+  assert.ok(result);
 });

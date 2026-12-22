@@ -121,6 +121,8 @@ export async function launch(signal, fail, {prepared = true, network} = {}) {
   let started = false, stop;
   const stopped = new Promise((_, reject) => { stop = reject; });
   stopped.catch(() => {});
+  // So does the page, when it ends the start.
+  signal.addEventListener('abort', () => stop(signal.reason), {once: true});
   const broken = (error) => started ? fail(error) : stop(error);
   const vm = await bootProfile('c-dev', root, broken, {signal, watch});
   const guest = connect(vm);

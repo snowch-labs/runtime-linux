@@ -22,8 +22,9 @@ export const profileVersion = 1;
 // stopped is noticed in about QUIET_MS + TRY_MS, also when a start needs one
 // file after another. After NOTICE_MS without a byte the page is told.
 export const TRY_MS = 15000, QUIET_MS = 60000, TRIES = 6, NOTICE_MS = 5000;
-// Answers worth another try: the server may be busy or being changed.
-const AGAIN = [408,429,500,502,503,504];
+// Answers worth another try: the server may be busy or being changed. BUSY_MS
+// is the longest wait after one that asks for a pause (429).
+const AGAIN = [408,429,500,502,503,504], BUSY_MS = 10000;
 
 // A file's path in the version folder, for a message.
 const short = url => /(?:^|\/)((?:(?:base|c-dev|packs)\/)?[^/]*)$/.exec(url.pathname)[1];
@@ -80,9 +81,11 @@ function pause(ms, signal) {
   });
 }
 
-// One try. Resolves to {data}, {absent: status} or {again: reason, status}. Bounds the
-// decoded body, including responses without a trustworthy Content-Length.
-async function once(url, size, signal, optional, moved, late) {
+// One try. Resolves to {data}, {absent: status} or {again: reason, status,
+// wrong}. Bounds the decoded body, including responses without a trustworthy
+// Content-Length. wrong: another file came with status 200, as from the
+// sign-in page of a Wi-Fi network. fresh: ask the network, not a kept copy.
+async function once(url, size, pin, signal, optional, fresh, moved, late) {
   const attempt = new AbortController();
   const cancel = () => attempt.abort(signal.reason);
   signal.addEventListener('abort', cancel, {once:true});
@@ -108,7 +111,7 @@ async function once(url, size, signal, optional, moved, late) {
     let response;
     try {
       response = await live(fetch(url, {
-        signal:attempt.signal, redirect:'manual', credentials:'same-origin', cache:'no-store',
+        signal:attempt.signal, redirect:'manual', credentials:'same-origin', cache:fresh ? 'reload' : 'no-store',
       }));
     } catch (error) {
       signal.throwIfAborted();
@@ -137,13 +140,17 @@ async function once(url, size, signal, optional, moved, late) {
         return {again:String(error?.message || error)};
       }
       if (part.done) break;
-      if (part.value.length > size - offset) throw Error('Oversized runtime response');
+      if (part.value.length > size - offset) return {again:'Oversized runtime response', wrong:true};
       bytes.set(part.value, offset);
       offset += part.value.length;
       alive();
       moved(part.value.length, offset);
     }
-    if (offset !== size) throw Error('Truncated runtime response');
+    clearTimeout(timer);
+    clearTimeout(notice);
+    if (offset !== size) return {again:'Truncated runtime response', wrong:true};
+    if (!await matches(bytes, pin)) return {again:'Block SHA-256 mismatch', wrong:true};
+    signal.throwIfAborted();
     return {data:bytes.buffer};
   } finally {
     clearTimeout(timer);
@@ -153,14 +160,16 @@ async function once(url, size, signal, optional, moved, late) {
   }
 }
 
-// Fetch one file whole. progress, when given, is called with each chunk's
+// Fetch one file whole and check it against its SHA-256, pin. progress, when given, is called with each chunk's
 // length as it arrives, and with 0 at the start of each try and each wait:
 // this function has its own limits, so a caller's limit must not cut a try
 // short. An optional file that cannot be fetched counts as absent, after
-// two tries: nothing depends on it.
-async function receive(url, size, signal, optional = false, progress, watch = watchNetwork()) {
+// two tries: nothing depends on it. A wrong file is asked for once more, past
+// any copy kept in the browser, and the worker (offline/sw.js) then keeps the
+// right one in its place.
+async function receive(url, size, pin, signal, optional = false, progress, watch = watchNetwork()) {
   const tries = optional ? 2 : TRIES;
-  let last = Date.now(), furthest = 0;
+  let last = Date.now(), furthest = 0, wrong = 0;
   const moved = (count, offset) => {
     // Only bytes past the furthest point so far count as moving: a file cut
     // off at the same place each time must not go on for ever.
@@ -177,11 +186,12 @@ async function receive(url, size, signal, optional = false, progress, watch = wa
   try {
     for (let n = 1; ; n++) {
       progress?.(0);
-      const got = await once(url, size, signal, optional, moved, () => watch.late(url));
+      const got = await once(url, size, pin, signal, optional, wrong > 0, moved, () => watch.late(url));
       if (got.data) return got.data;
       if (got.absent) return null;
+      if (got.wrong) wrong++;
       const offline = globalThis.navigator?.onLine === false;
-      if (n >= tries || Date.now() - last >= QUIET_MS || watch.quiet() >= QUIET_MS || (offline && n > 1)) {
+      if (n >= tries || wrong > 1 || Date.now() - last >= QUIET_MS || watch.quiet() >= QUIET_MS || (offline && n > 1)) {
         if (optional) return null;
         const error = lost(url, got.again);
         watch.failed(error);
@@ -189,7 +199,7 @@ async function receive(url, size, signal, optional = false, progress, watch = wa
       }
       if (!optional) watch.late(url);
       progress?.(0);
-      await pause(got.status === 429 ? 5000 * n : Math.min(500 * 2 ** (n - 1), 8000), signal);
+      await pause(got.status === 429 ? Math.min(5000 * n, BUSY_MS) : Math.min(500 * 2 ** (n - 1), 8000), signal);
     }
   } finally {
     watch.end(url);
@@ -229,8 +239,7 @@ async function create(name, root, onError, {signal: owner, compilerEvents = fals
     try { stop(); } finally { onError(error); }
   }
   async function read(path, pin, size) {
-    const data = await receive(path, size, signal, false, progress, watch);
-    await check(data, pin);
+    const data = await receive(path, size, pin, signal, false, progress, watch);
     signal.throwIfAborted();
     return data;
   }
@@ -293,7 +302,7 @@ async function create(name, root, onError, {signal: owner, compilerEvents = fals
     }
     async function install(spec) {
       if (typeof DecompressionStream === 'undefined') return;
-      const body = await receive(new URL(spec.path, url), spec.bytes, signal, true, progress, watch);
+      const body = await receive(new URL(spec.path, url), spec.bytes, spec.sha256, signal, true, progress, watch);
       if (body === null) return; // Missing optional bundle uses verified demand reads.
       const blocks = await unpack(body, spec, manifest);
       signal.throwIfAborted();
@@ -353,10 +362,12 @@ async function create(name, root, onError, {signal: owner, compilerEvents = fals
   }
 }
 
-async function check(bytes,pin) {
+async function matches(bytes,pin) {
   const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
-  if(Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('')!==pin)
-    throw Error('Block SHA-256 mismatch');
+  return Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('')===pin;
+}
+async function check(bytes,pin) {
+  if(!await matches(bytes,pin)) throw Error('Block SHA-256 mismatch');
 }
 
 async function unpack(body,spec,m) {
@@ -471,9 +482,8 @@ export async function tryPrepared(root, onError, owner, spec, initialize, image,
     if (raw ? spec.bytes !== spec.raw : ![undefined,'gzip'].includes(spec.encoding))
       throw Error('Invalid snapshot format');
     const loadState = async () => {
-      const body = await receive(state,spec.bytes,signal,
+      const body = await receive(state,spec.bytes,spec.sha256,signal,
         false,progress,watch);
-      await check(body,spec.sha256);
       signal.throwIfAborted();
       const bytes = raw ? body : await inflateState(body,spec.raw);
       progress();

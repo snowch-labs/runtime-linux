@@ -124,6 +124,16 @@ test('a file that does not come during a normal boot ends the start with its rea
   assert.deepEqual(failed, [reason]);
 });
 
+test('a normal boot that the page stops ends at once', async t => {
+  const {loader, runtime} = await fixture(t);
+  loader.setReady(new Promise(() => {}));
+  const owner = new AbortController();
+  const starting = runtime.launch(owner.signal, assert.fail);
+  while (!loader.broken) await new Promise(resolve => setImmediate(resolve));
+  owner.abort();
+  await assert.rejects(starting, {name: 'AbortError'});
+  assert.equal(loader.calls.at(-1)[0], 'destroy');
+});
 test('the page\'s network listener reaches the loader', async t => {
   const {loader, runtime} = await fixture(t);
   const network = () => {};
