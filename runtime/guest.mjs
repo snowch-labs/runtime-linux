@@ -29,13 +29,22 @@ const asOnTerminal = script => 'exec env --default-signal=INT,QUIT sh -c ' + quo
 // the disk. A program started with timeout has a process group of its own, so
 // a signal to one group would miss it. The script may not have recorded its
 // id yet, so this waits up to a second for it. It is one line with no output.
+// KILL also goes to each process group of the session, which Linux does in one
+// step: a program that starts processes without end cannot get ahead of it.
 export const signalSession = (id, name) => ' (f=' + FOLDER + id + '.pid; for i in 1 2 3 4 5 6 7 8 9 10; do ' +
   '[ -s $f ] && break; sleep 0.1; done; read -r s < $f || exit; for p in /proc/[0-9]*; do ' +
   '{ read -r l < $p/stat; } || continue; set -- ${l##*) }; [ "$4" = "$s" ] && kill -' + name +
-  ' ${p#/proc/}; done) > /dev/null 2>&1\n';
+  (name === 'KILL' ? ' -$3' : '') + ' ${p#/proc/}; done) > /dev/null 2>&1\n';
 
 // How long a script may take to end after an interrupt before it is killed.
 export const GRACE_MS = 2000;
+// How long to wait for the script's end after a kill, and how often to kill it.
+// Then interrupt() answers in any case, so that the page can offer to stop
+// Linux: a guest that is short of memory or processes may be too slow.
+export const KILL_MS = 3000, KILLS = 2;
+
+// Remove what an unstarted run left behind. The agent does it after a reply.
+export const forget = id => ' rm -f ' + FOLDER + id + '.* > /dev/null 2>&1\n';
 
 export function connect(vm) {
   let sequence = 0, pending, line = '', job = null;
@@ -79,7 +88,10 @@ export function connect(vm) {
             await wait('A ' + id, type + ' ' + id + ' ' + data.slice(i, i + 1024));
         }
         // Interrupted before it started: it does not start.
-        if (mine.interrupted) return {status: 130, expired: false, out: '', err: '', interrupted: true};
+        if (mine.interrupted) {
+          vm.serial0_send(forget(id));
+          return {status: 130, expired: false, out: '', err: '', interrupted: true};
+        }
         mine.started = true;
         const reply = await wait('R ' + id + ' ', 'X ' + id + ' 480');
         const [, , status, expired, stdout, stderr, end] = reply.split(' ');
@@ -96,22 +108,28 @@ export function connect(vm) {
     // status, 130 when SIGINT ended it. A script that has not ended after
     // GRACE_MS, or that runs without signals: true, is killed: status 137.
     // With force: false nothing is killed, as a terminal leaves a program
-    // that handles Ctrl+C. Resolves to {interrupted, ended}.
+    // that handles Ctrl+C. Resolves to {interrupted, ended}, always within
+    // GRACE_MS + KILLS * KILL_MS. ended: false after a kill means that Linux
+    // does not get the script to end: only a new start is sure to.
     async interrupt({force = true} = {}) {
       const mine = job;
       if (!mine) return {interrupted: false, ended: true};
       mine.interrupted = true;
       const kind = force && !mine.signals ? 'KILL' : 'INT';
       if (mine.started) vm.serial0_send(signalSession(mine.id, kind));
-      let timer;
-      const late = new Promise(resolve => { timer = setTimeout(resolve, GRACE_MS, true); });
-      const waiting = await Promise.race([mine.done, late]);
-      clearTimeout(timer);
-      if (!waiting) return {interrupted: true, ended: true};
-      if (!force) return {interrupted: true, ended: false};
-      if (mine.started) vm.serial0_send(signalSession(mine.id, 'KILL'));
-      await mine.done;
-      return {interrupted: true, ended: true};
+      const ends = async ms => {
+        let timer;
+        const late = new Promise(resolve => { timer = setTimeout(resolve, ms, false); });
+        const ended = await Promise.race([mine.done.then(() => true), late]);
+        clearTimeout(timer);
+        return ended;
+      };
+      let ended = await ends(GRACE_MS);
+      for (let n = 0; force && !ended && n < KILLS; n++) {
+        if (mine.started) vm.serial0_send(signalSession(mine.id, 'KILL'));
+        ended = await ends(KILL_MS);
+      }
+      return {interrupted: true, ended};
     }
   };
 }

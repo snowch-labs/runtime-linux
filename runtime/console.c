@@ -16,8 +16,10 @@
 // Answers are lines. `o BASE64` is output on the terminal, `e BASE64` standard
 // error (check only: elsewhere it is on the terminal, in order). The last line
 // of an answer, or of one set, is `STATE CODE MS`: MS is the time spent
-// running, which leaves out the time spent waiting for input. STATE is
-//   wait     blocked reading the terminal, with everything typed so far read
+// running, which leaves out the time spent waiting for input. If a process or
+// a thread of the program uses the processor during a wait, that counts. STATE is
+//   wait     blocked reading the terminal, with everything typed so far read,
+//            and nothing that the program started is running either
 //   run      still running after WAIT_MS
 //   exit     ended; CODE is its status, or 128 + the signal that ended it
 //   time     stopped after running for BUDGET_MS
@@ -28,6 +30,7 @@
 // A set is lines `i TEXT` (type TEXT and Enter), `z` (end the input) and `.`.
 // The answer repeats each `i` as `i N`, and `z`, at the place it was typed.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -47,7 +50,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { FILE_MAX = 48 * 1024, STEP_MAX = 250 };
+enum { FILE_MAX = 48 * 1024, STEP_MAX = 250, SWEEP_MAX = 2000 };
 
 struct buffer { char *data; size_t size, room; };
 static struct buffer out, err;
@@ -58,6 +61,7 @@ static struct {
     char tty[64];
     long budget, limit, ran, total;  // ms and bytes
     long switches;                   // the program's own switches when we last typed
+    long used, before;               // processor ms: at the last look of a wait, at the start
     int64_t seen;
     char state;                      // r running, w waiting, x t o s ended
     int code;
@@ -157,6 +161,103 @@ static long switches(void) {
     return count;
 }
 
+// The helper starts one program at a time and is its "subreaper": a process
+// whose parent has ended becomes the helper's child, also one that made a
+// session of its own. So everything the program started, and only that, is
+// below the helper in the tree of processes.
+struct process { pid_t pid, parent, group; char state; int threads, ours; long ticks; };
+
+// Read "/proc/PATH/stat". Returns 0 when it is gone.
+static int read_stat(const char *where, struct process *q) {
+    char path[300], text[512];
+    long user, system, users, systems;
+    snprintf(path, sizeof path, "/proc/%s/stat", where);
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0) return 0;
+    ssize_t n = read(file, text, sizeof text - 1);
+    close(file);
+    if (n <= 0) return 0;
+    text[n] = 0;
+    // The name, in brackets, may hold anything.
+    char *rest = strrchr(text, ')');
+    if (!rest || sscanf(rest + 1, " %c %d %d %*d %*d %*d %*u %*u %*u %*u %*u %ld %ld %ld %ld %*d %*d %d",
+                        &q->state, &q->parent, &q->group, &user, &system, &users, &systems, &q->threads) != 8)
+        return 0;
+    q->pid = atoi(text);
+    q->ticks = user + system + users + systems;
+    q->ours = 0;
+    return 1;
+}
+
+static int runs(char state) { return state == 'R' || state == 'D'; }
+
+// Whether any thread runs. /proc/PID/stat gives the state of the first only.
+static int threads_run(pid_t pid) {
+    char path[64], where[300];
+    struct dirent *entry;
+    int any = 0;
+    snprintf(path, sizeof path, "/proc/%d/task", (int)pid);
+    DIR *folder = opendir(path);
+    if (!folder) return 0;
+    while (!any && (entry = readdir(folder))) {
+        struct process thread;
+        if (*entry->d_name == '.') continue;
+        snprintf(where, sizeof where, "%d/task/%s", (int)pid, entry->d_name);
+        any = read_stat(where, &thread) && runs(thread.state);
+    }
+    closedir(folder);
+    return any;
+}
+
+// Look at every process below the helper. Returns how many live; *running says
+// whether one runs, and *used the processor time in ms of all of them so far,
+// with the ones that ended. With `number`, send that signal to each.
+static int survey(int *running, long *used, int number) {
+    static struct process *list;
+    static int room;
+    struct process q;
+    struct dirent *entry;
+    struct rusage past;
+    int size = 0, live = 0;
+    long ticks = 0;
+    DIR *folder = opendir("/proc");
+    if (!folder) die("/proc");
+    while ((entry = readdir(folder))) {
+        if (*entry->d_name < '0' || *entry->d_name > '9' || !read_stat(entry->d_name, &q)) continue;
+        if (size == room && !(list = realloc(list, (room = room * 2 + 64) * sizeof q))) die("realloc");
+        q.ours = q.parent == getpid();
+        list[size++] = q;
+    }
+    closedir(folder);
+    for (int more = 1; more;) {
+        more = 0;
+        for (int i = 0; i < size; ++i)
+            for (int j = 0; !list[i].ours && j < size; ++j)
+                if (list[j].ours && list[j].pid == list[i].parent) list[i].ours = more = 1;
+    }
+    if (running) *running = 0;
+    for (int i = 0; i < size; ++i) {
+        if (!list[i].ours) continue;
+        ticks += list[i].ticks;
+        if (list[i].state == 'Z' || list[i].state == 'X') continue;
+        ++live;
+        if (running && !*running)
+            *running = runs(list[i].state) || (list[i].threads > 1 && threads_run(list[i].pid));
+        if (number) {
+            // The whole group in one step: a program that starts processes
+            // without end cannot get ahead of that.
+            if (list[i].group != getpgrp()) kill(-list[i].group, number);
+            kill(list[i].pid, number);
+        }
+    }
+    if (used) {
+        getrusage(RUSAGE_CHILDREN, &past);
+        *used = ticks * 1000 / sysconf(_SC_CLK_TCK) - p.before +
+            (past.ru_utime.tv_sec + past.ru_stime.tv_sec) * 1000 + (past.ru_utime.tv_usec + past.ru_stime.tv_usec) / 1000;
+    }
+    return live;
+}
+
 static void launch(char *program, int apart) {
     int pipes[2] = {-1, -1};
     p.master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -178,6 +279,9 @@ static void launch(char *program, int apart) {
     fcntl(p.master, F_SETFL, O_NONBLOCK);
     if (apart && pipe2(pipes, O_CLOEXEC)) die("pipe");
     fflush(stdout);
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
+    p.before = 0;
+    survey(0, &p.before, 0);  // a check runs several programs
     p.pid = fork();
     if (p.pid < 0) die("fork");
     if (!p.pid) {
@@ -235,7 +339,12 @@ static void finish(char state, int status) {
         kill(-p.pid, SIGKILL);
         while (waitpid(p.pid, &status, 0) < 0 && errno == EINTR) ;
     }
-    kill(-p.pid, SIGKILL);  // anything the program started
+    // Anything the program started, also in a session of its own.
+    for (int64_t until = now() + SWEEP_MAX; survey(0, 0, SIGKILL) && now() < until;) {
+        while (waitpid(-1, 0, WNOHANG) > 0) ;
+        usleep(1000);
+    }
+    while (waitpid(-1, 0, WNOHANG) > 0) ;
     p.state = state;
     p.code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
     // The kernel passes terminal output on in the background: let it finish.
@@ -254,7 +363,9 @@ static int ended(void) { return p.state != 'r' && p.state != 'w'; }
 // something to read, or for `ms`. Returns whether anything changed.
 static int look(int also, int ms) {
     struct pollfd fds[] = {{p.master, POLLIN, 0}, {also, POLLIN, 0}, {p.err, POLLIN, 0}};
-    int status = 0;
+    int status = 0, code = 0, over = 0, running;
+    long used;
+    pid_t pid;
     if (!stopping) poll(fds, 3, ms);
     if (stopping) return finish('s', 0), 1;
     int64_t t = now(), step = t - p.seen;
@@ -264,8 +375,17 @@ static int look(int also, int ms) {
     if (p.state == 'r') p.ran += step > STEP_MAX ? STEP_MAX : step;
     int wrote = gather();
     if (p.total >= p.limit) return finish('o', 0), 1;
-    if (waitpid(p.pid, &status, WNOHANG) == p.pid) return finish('x', status), 1;
-    if (p.state == 'r' && p.ran >= p.budget) return finish('t', 0), 1;
+    // Others are processes that the program left behind.
+    while ((pid = waitpid(-1, &code, WNOHANG)) > 0)
+        if (pid == p.pid) status = code, over = 1;
+    if (over) return finish('x', status), 1;
+    if (p.state == 'w') {
+        // Only the processor time that was used counts, not the learner's.
+        survey(&running, &used, 0);
+        if (used > p.used) p.ran += used - p.used, p.used = used;
+        if (running) p.state = 'r';
+    }
+    if (p.ran >= p.budget) return finish('t', 0), 1;
     if (wrote) {
         p.state = 'r';
         return 1;
@@ -281,6 +401,10 @@ static int look(int also, int ms) {
         if (gather()) return 1;
     }
     if (!blocked()) return 0;
+    // A child or a thread may run on: then the program does, and its time counts.
+    survey(&running, &used, 0);
+    if (running) return 0;
+    p.used = used;
     p.state = 'w';
     return 1;
 }

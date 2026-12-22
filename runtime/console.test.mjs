@@ -31,6 +31,26 @@ test('answers and checks are read by turn, and split characters come out whole',
 });
 
 const PROGRAMS = {
+  // Asks, while a child or a thread loops, or a child in a session of its own.
+  child: `#include <stdio.h>
+#include <unistd.h>
+int main(void) { int n; if (!fork()) for (;;) { } printf("N: "); fflush(stdout); scanf("%d", &n); return 0; }`,
+  apart: `#include <stdio.h>
+#include <unistd.h>
+int main(void) { int n; if (!fork()) { setsid(); if (!fork()) for (;;) { } _exit(0); }
+  printf("N: "); fflush(stdout); scanf("%d", &n); return 0; }`,
+  thread: `#include <pthread.h>
+#include <stdio.h>
+static void *loop(void *p) { for (;;) { } return p; }
+int main(void) { int n; pthread_t t; pthread_create(&t, 0, loop, 0); printf("N: "); fflush(stdout); scanf("%d", &n); return 0; }`,
+  // Its child starts to loop when the program has waited for a while.
+  later: `#include <stdio.h>
+#include <unistd.h>
+int main(void) { int n; if (!fork()) { sleep(1); for (;;) { } } printf("N: "); fflush(stdout); scanf("%d", &n); return 0; }`,
+  // A child that sleeps does not run: this waits.
+  asleep: `#include <stdio.h>
+#include <unistd.h>
+int main(void) { int n; if (!fork()) for (;;) sleep(1); printf("N: "); fflush(stdout); scanf("%d", &n); return 0; }`,
   ask: `#include <stdio.h>
 int main(void) { int n = 0; printf("Number: ");
   while (scanf("%d", &n) != 1 || n < 1 || n > 10) { while (getchar() != '\\n') { } printf("Again: "); }
@@ -74,7 +94,7 @@ test('programs that ask, on a real terminal', {skip: !here && 'needs Linux on x8
   const compile = (from, to) => `gcc -std=gnu17 -Wall -Wextra -Werror -o ${to} ${from}`;
   for (const [name, text] of Object.entries(PROGRAMS)) {
     fs.writeFileSync(path.join(root, name + '.c'), text);
-    assert.equal((await guest.run(`cd ${root} && gcc -w ${name}.c -o ${name}`)).status, 0);
+    assert.equal((await guest.run(`cd ${root} && gcc -w -pthread ${name}.c -o ${name}`)).status, 0);
   }
   const terminal = createConsole({guest, source, compile});
   const open = (name, more) => terminal.open({directory: root, program: './' + name, seconds: 2, ...more});
@@ -97,6 +117,42 @@ test('programs that ask, on a real terminal', {skip: !here && 'needs Linux on x8
     while (answer.state === 'run') answer = await terminal.more();
     assert.equal(answer.state, 'time');
     assert.ok(answer.ms >= 2000 && answer.ms < 2600, String(answer.ms));
+  });
+  const running = name => spawnSync('pgrep', ['-f', '^\\./' + name + '$']).stdout.toString().trim();
+  await t.test('a child or a thread that loops while the program asks counts, and ends with it', async () => {
+    for (const name of ['child', 'apart', 'thread', 'later']) {
+      let answer = await open(name);
+      assert.deepEqual([answer.state, answer.out], [name === 'later' ? 'wait' : 'run', 'N: '], name);
+      // The page asks again only now, as when the learner is slow to type.
+      await new Promise(resolve => setTimeout(resolve, name === 'later' ? 5000 : 3500));
+      assert.equal(running(name), '', name + ' has ended by itself');
+      answer = await terminal.more();
+      assert.equal(answer.state, 'time', name);
+      assert.ok(answer.ms >= 2000 && answer.ms < 3000, name + ' ' + answer.ms);
+    }
+  });
+  await t.test('a program whose child loops still gets its line', async () => {
+    for (const name of ['child', 'apart', 'thread']) {
+      await open(name, {seconds: 20});
+      const answer = await terminal.type({line: '5'});
+      assert.deepEqual([answer.state, answer.status], ['exit', 0], name);
+      assert.equal(running(name), '', name);
+    }
+  });
+  await t.test('a child that sleeps does not end the wait', async () => {
+    const first = await open('asleep');
+    assert.equal(first.state, 'wait');
+    await new Promise(resolve => setTimeout(resolve, 3500));
+    const waited = await terminal.more();
+    assert.deepEqual([waited.state, waited.ms - first.ms < 200], ['wait', true]);
+    assert.equal((await terminal.close()).state, 'stop');
+    assert.equal(running('asleep'), '');
+  });
+  await t.test('a check does not wait for ever for a program whose child loops', async () => {
+    const sets = [{lines: ['1']}, {lines: ['1']}];
+    const results = await terminal.check({directory: root, program: './child', seconds: 1, sets});
+    assert.deepEqual(results.map(r => r.state), ['time', 'skip']);
+    assert.equal(running('child'), '');
   });
   await t.test('close stops a loop, and a new program replaces an old one', async () => {
     await open('loop');
@@ -160,12 +216,11 @@ test('programs that ask, on a real terminal', {skip: !here && 'needs Linux on x8
     await guest.run(`cd ${root} && cp loop ${mark}`);
     const lost = assert.rejects(terminal.check({directory: root, program: './' + mark, seconds: 30, sets: [{lines: ['1']}]}));
     await new Promise(resolve => setTimeout(resolve, 700));
-    const running = () => spawnSync('pgrep', ['-f', mark + '$']).stdout.toString().trim();
-    assert.notEqual(running(), '');
+    assert.notEqual(running(mark), '');
     process.kill(guest.pid(), 'SIGKILL');
     await lost;
     await new Promise(resolve => setTimeout(resolve, 200));
-    assert.equal(running(), '');
+    assert.equal(running(mark), '');
   });
   await t.test('a helper that the snapshot holds is used as it is', async () => {
     const scripts = [];

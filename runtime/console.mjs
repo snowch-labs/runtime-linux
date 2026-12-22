@@ -6,8 +6,10 @@
 // boot its source goes to the guest and is built there, once for each start of
 // Linux, at the first program.
 //
-// Between turns nothing runs for the page: the program is blocked in read()
-// and Linux is idle. So no time limit runs while the learner thinks or types.
+// Between turns nothing runs for the page. When the program is blocked in
+// read(), and nothing it started runs either, Linux is idle and no time limit
+// runs while the learner thinks or types. A program with a child or a thread
+// that runs on is not waiting: its state is `run`, and its time counts.
 
 const DIR = '/tmp/lab-console';
 export const TOOL = DIR + '/console';
