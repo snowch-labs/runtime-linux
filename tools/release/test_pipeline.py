@@ -148,9 +148,9 @@ class Plan(Temp):
     # main makes it. Its review is still to come; the release pull request names that run. (v0.2.0-rc.1
     # was run 50736230891, tools/release/README.md.)
     # A change under a capture path fails here: it needs a new capture and review, then new values.
-    REVIEWED = {'runtime': '1c3a2c103406207614935b51615df207872edd69',
+    REVIEWED = {'runtime': '335a0fd5897d0947209164d2874bb49769ad39d5',
                 'tools/base': '4af249de41cb4f330985e8d439120f9d6c3708da',
-                'tools/capture': '3ac530ea61f4a89cdc76a0c278314b33dc8c2287',
+                'tools/capture': 'ab71ce619413105bdb63434f9bf5d0a0a39ff8a6',
                 'tools/supplement': 'e7d683d43378bb741725aa5d59c7959e0c55282f',
                 'release/site.json': '34df25ab6b134f9e5856b2e6ca76973c4326a344',
                 '.github/workflows/capture.yml': '98c0d611267796d060e3bb500002ab7406a733cc'}
