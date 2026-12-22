@@ -366,7 +366,8 @@ test('two captures are compared by layout', () => {
 
 // copies.txt lists every copy here and in runtime/. Everything else is our own.
 const OWN = {
-  runtime: ['runtime.mjs', 'runtime.test.mjs', 'loader.mjs', 'loader.test.mjs', 'guest.mjs'],
+  runtime: ['runtime.mjs', 'runtime.test.mjs', 'loader.mjs', 'loader.test.mjs', 'guest.mjs',
+    'console.c', 'console.mjs', 'console.test.mjs'],
   'tools/capture': ['README.md', 'capture.cjs', 'capture.html', 'carry.cjs', 'capture.mjs', 'capture.test.mjs',
     'copies.txt', 'scan.cjs', 'scan.test.cjs', 'serve.cjs', 'stage.cjs', 'stage.test.cjs', 'verify.cjs'],
 };

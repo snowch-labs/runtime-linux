@@ -198,7 +198,8 @@ export async function verify(base, manifest, cache) {
 // The modules a start imports. The loader checks the SHA-256 of every other
 // file it fetches against profile-data.mjs, so checking these against the
 // saved manifest before a start covers every file the start runs.
-export const START_MODULES = ['runtime.mjs', 'loader.mjs', 'profile-data.mjs', 'session.mjs', 'guest.mjs', 'ping.mjs'];
+export const START_MODULES = ['runtime.mjs', 'loader.mjs', 'profile-data.mjs', 'session.mjs', 'guest.mjs', 'ping.mjs',
+  'console.mjs', 'console.c'];
 
 // Return the start modules whose saved bytes differ from the saved manifest.
 // A module the copy does not hold comes from the network, as any missing file.
@@ -292,7 +293,7 @@ class Refused extends Error {
 }
 
 // The frame's commands. env: {base, version, runtime, caches, fetcher,
-// activated, importRuntime, storage, emit, missing, online, settle}.
+// activated, importRuntime, importConsole, storage, emit, missing, online, settle}.
 // activated() says whether the learner just acted. emit(event) sends an
 // event to every connected port. missing() lists the files the worker could
 // not get. settle() waits for late worker messages.
@@ -367,12 +368,28 @@ export function commands(env) {
     const where = (path) => manifest ? setOf(manifest, path) : null;
     return crashed(error, env.missing?.() ?? [], env.online?.() ?? true, where);
   }
-  return {
+  // Typed input (console.mjs): one learner program on a terminal. Its commands
+  // use run(), so they wait their turn and end with a crash as a run does.
+  async function terminal(name, args) {
+    if (!running) throw new Refused('not-started', 'Start the runtime first.');
+    const current = running;
+    current.console ??= env.importConsole().then(({createConsole, source}) => createConsole({source,
+      guest: {run: (script, input) => handlers.run({script, input})},
+      // TinyCC builds the guest part in a second or two. A normal boot has GCC alone.
+      compile: (from, to) => current.restored ? tinycc.command + ' -o ' + to + ' ' + from + tinycc.libraries :
+        'gcc -std=gnu17 -o ' + to + ' ' + from}));
+    current.console.catch(() => { current.console = null; });
+    return (await current.console)[name](args);
+  }
+  const handlers = {
     async hello() {
       const {saved, kept, manifest, cache} = await state();
       const sets = manifest ? Object.fromEntries(Object.entries(await setsHeld(base, manifest, cache))
         .map(([name, set]) => [name, set.saved])) : {};
-      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets};
+      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets,
+        // This frame can type into a running program: the commands open, type,
+        // more, end, close and check.
+        console: true};
     },
     async status() {
       const read = await readStatus(base, version, env.fetcher);
@@ -509,6 +526,22 @@ export function commands(env) {
       queue = job.catch(() => {});
       return job;
     },
+    // Start a built program on a terminal: {directory, program, seconds}.
+    // seconds counts only the time the program runs, not the time it waits for
+    // input. Each reply is {state, status, ms, out}: state is wait, run, exit,
+    // time, output, stop or gone (console.c says what each means).
+    open: (args) => terminal('open', args),
+    // Type one line and Enter: {line}.
+    type: (args) => terminal('type', args),
+    // Hear more from a program whose last state was run.
+    more: (args) => terminal('more', args),
+    // End the input, as Ctrl+D does on a terminal.
+    end: (args) => terminal('end', args),
+    // Stop the program. Linux stays.
+    close: (args) => terminal('close', args),
+    // Run a built program on input sets: {directory, program, seconds, sets:
+    // [{lines, end}]}. The reply has one result for each set.
+    check: (args) => terminal('check', args),
     async stop() {
       if (!running) return {stopped: false};
       const {guest, owner} = running;
@@ -522,6 +555,7 @@ export function commands(env) {
       return {usage, quota, persisted: await env.storage.persisted?.().catch(() => null) ?? null};
     },
   };
+  return handlers;
 }
 
 // Serve the commands on a MessagePort: {id, cmd, args} in, {id, ok, result}
@@ -575,6 +609,12 @@ function page() {
       await ready;
       await controlled(navigator.serviceWorker);
       return import(new URL('runtime.mjs', base).href);
+    },
+    importConsole: async () => {
+      const {createConsole} = await import(new URL('console.mjs', base).href);
+      const response = await fetch(new URL('console.c', base).href);
+      if (!response.ok) throw Error('console.c ' + response.status);
+      return {createConsole, source: await response.text()};
     },
   });
   const button = document.getElementById('save');

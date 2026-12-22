@@ -116,7 +116,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   const {caches, env: e, s} = env();
   const commands = frame.commands(e);
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-linux', version: VERSION, base: BASE, saved: 'none',
-    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc, sets: {}});
+    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc, sets: {}, console: true});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);
@@ -584,6 +584,35 @@ test('a crash after the start stops Linux, ends the run and tells the course in 
   // Online, with nothing missing: a plain crash.
   assert.deepEqual(frame.crashed(Error('emulator error')).code, 'crash');
   assert.match(frame.crashed(Error('emulator error')).error, /^Linux stopped unexpectedly \(emulator error\)/);
+});
+
+test('typed input goes to the console module of this start, in turn with run, and ends with a crash', async () => {
+  const t = env();
+  const made = [], asked = [];
+  let fails = 1;
+  t.env.importConsole = async () => {
+    if (fails-- > 0) throw Error('console.c 503');
+    return {source: 'the source', createConsole: (options) => {
+      made.push(options);
+      return Object.fromEntries(['open', 'type', 'more', 'end', 'close', 'check'].map((name) =>
+        [name, async (args) => { asked.push([name, args]); return (await options.guest.run(name)).out; }]));
+    }};
+  };
+  const commands = frame.commands(t.env);
+  await assert.rejects(commands.open({directory: '/tmp/a'}), {code: 'not-started'});
+  await commands.start();
+  await assert.rejects(commands.open({directory: '/tmp/a'}), /503/);
+  assert.equal(await commands.open({directory: '/tmp/a'}), 'ran open');
+  assert.equal(await commands.type({line: '5'}), 'ran type');
+  assert.equal(await commands.check({sets: []}), 'ran check');
+  assert.deepEqual(asked.map(([name]) => name), ['open', 'type', 'check']);
+  assert.equal(made.length, 1);
+  assert.match(made[0].compile('a.c', 'a'), /^\/tmp\/tiny\/tcc .* -o a a.c -lc /);
+  t.fail(Error('emulator error'));
+  await assert.rejects(commands.more({}), {code: 'not-started'});
+  await commands.start();
+  await commands.close({});
+  assert.equal(made.length, 2, 'each start of Linux builds its own');
 });
 
 test('a file missing while Linux starts gives the crash report in plain words', async () => {

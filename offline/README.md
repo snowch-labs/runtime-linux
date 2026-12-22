@@ -224,6 +224,12 @@ A waiting `run` ends with the same code and message.
 | `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
 | `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err` |
+| `open` | `{directory, program, seconds}` start a built program on a terminal, to type into. `hello` says `console: true` when the frame has this and the five commands below |
+| `type` | `{line}` type one line and Enter |
+| `more` | hear more from a program whose last state was `run` |
+| `end` | end the input, as Ctrl+D does |
+| `close` | stop the program; Linux stays |
+| `check` | `{directory, program, seconds, sets: [{lines, end}]}` run a built program once for each input set |
 | `stop` | stops the runtime |
 | `estimate` | storage usage, quota and whether it is persistent |
 
