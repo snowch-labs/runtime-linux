@@ -4,11 +4,14 @@
 //
 // Usage: node offline/late.cjs SITE VERSION [CASE...]
 //   As check.cjs. CASE: never, back, stop, missing, signin (a web page in
-//   place of the file, once), halt (stop during a start); all when none is named.
+//   place of the file, once), halt (stop during a start), portal (a web
+//   page in place of a start module, once, that the browser may keep),
+//   blocked (a browser that lets the page keep nothing); all when none is named.
 // v0.2.0-rc.1 and rc.2 fail here: after about 190 seconds the build ends with
 // "Input/output error", and so does the next one.
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const {createRequire} = require('node:module');
@@ -20,6 +23,7 @@ const TYPES = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '
 const BUILD = {script: 'cd /tmp && cat > m.c && gcc -Wall -g -fsanitize=undefined -o m m.c && ./m',
   input: '#include <stdio.h>\n#include <math.h>\n#include <time.h>\nint main(void) { puts("built"); return 0; }\n'};
 const LIMIT = 260000;
+const OPTIONS = {executablePath: process.env.CHROMIUM, args: ['--no-proxy-server']};
 
 function serve(root, folder, version) {
   // hold: what happens to the first disk file that the build asks for.
@@ -29,6 +33,8 @@ function serve(root, folder, version) {
     const url = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
     if (url === '/' + folder + 'status.json') return res.writeHead(200, {'Content-Type': TYPES['.json']}).end(status);
     const name = url.slice(('/' + folder + version + '/').length);
+    if (state.hold === 'portal' && name === 'loader.mjs' && ++state.asked === 1)
+      return res.writeHead(200, {'Content-Type': TYPES['.html'], 'Cache-Control': 'max-age=600'}).end('<title>Sign in</title>');
     if (state.hold === 'halt' && name === 'v86.wasm') return state.onAsked?.();
     if (state.hold && /^(base|c-dev)\/[0-9]+\.bin$/.test(name)) {
       state.file ??= name;
@@ -77,7 +83,14 @@ async function connect(address) {
 
 async function check(name, browser, root, folder, version) {
   const {server, state, port} = await serve(root, folder, version);
-  const context = await browser.newContext();
+  // Chrome's setting that blocks all site data can only be set in a profile.
+  const profile = name === 'blocked' ? fs.mkdtempSync(path.join(os.tmpdir(), 'late-')) : null;
+  if (profile) {
+    fs.mkdirSync(path.join(profile, 'Default'));
+    fs.writeFileSync(path.join(profile, 'Default/Preferences'),
+      JSON.stringify({profile: {default_content_setting_values: {cookies: 2}}}));
+  }
+  const context = profile ? await chromium.launchPersistentContext(profile, OPTIONS) : await browser.newContext();
   try {
     const page = await context.newPage();
     const base = `http://127.0.0.1:${port}/${folder}${version}/`;
@@ -96,6 +109,9 @@ async function check(name, browser, root, folder, version) {
       assert.deepEqual([ended.ok, ended.code, Date.now() - at < 5000], [false, 'stopped', true], JSON.stringify(ended));
       state.hold = state.onAsked = null;
     }
+    if (name === 'portal') state.hold = name;
+    if (name === 'blocked')
+      assert.equal(await page.evaluate(() => caches.keys().then(() => 'open', () => 'blocked')), 'blocked');
     const started = await call('start');
     assert.equal(started.ok, true, JSON.stringify(started));
     let stop;
@@ -103,7 +119,13 @@ async function check(name, browser, root, folder, version) {
       if (name === 'back') setTimeout(() => { state.hold = null; }, 40000);
       if (name === 'stop') stop = new Promise((done) => setTimeout(done, 8000)).then(() => call('interrupt'));
     };
-    if (name === 'halt') {
+    if (['halt', 'portal', 'blocked'].includes(name)) {
+      if (name === 'portal') assert.equal(state.asked, 2);
+      state.hold = null;
+      const kept = name === 'blocked' ? 'blocked' : 'on';
+      assert.equal(started.result.keeping, kept, JSON.stringify(started));
+      const hello = (await call('hello')).result;
+      assert.equal(hello.storage, name === 'blocked' ? 'blocked' : 'ok');
       const built = await call('run', BUILD);
       assert.equal(built.result?.out, 'built\n', JSON.stringify(built));
       return {case: name, passed: true};
@@ -143,6 +165,7 @@ async function check(name, browser, root, folder, version) {
     return {...report, passed: true};
   } finally {
     await context.close();
+    if (profile) fs.rmSync(profile, {recursive: true, force: true});
     server.closeAllConnections();
     server.close();
   }
@@ -150,10 +173,10 @@ async function check(name, browser, root, folder, version) {
 
 async function main([site, version, ...cases]) {
   assert.ok(site && version, 'Usage: late.cjs SITE VERSION [CASE...]');
-  const browser = await chromium.launch({executablePath: process.env.CHROMIUM, args: ['--no-proxy-server']});
+  const browser = await chromium.launch(OPTIONS);
   try {
     // Side by side: each spends most of its time waiting.
-    const names = cases.length ? cases : ['never', 'back', 'stop', 'missing', 'signin', 'halt'];
+    const names = cases.length ? cases : ['never', 'back', 'stop', 'missing', 'signin', 'halt', 'portal', 'blocked'];
     const done = await Promise.allSettled(names.map((n) => check(n, browser, path.resolve(site), 'runtime-linux/', version)));
     for (const [i, r] of done.entries())
       console.log(JSON.stringify(r.value ?? {case: names[i], passed: false, error: String(r.reason?.message).slice(0, 1500)}));

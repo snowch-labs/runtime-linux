@@ -211,6 +211,20 @@ first reads `status.json`:
   update offer;
 - unreadable, as when offline, or no answer in 4 seconds: it starts.
 
+A start needs no storage. When the browser blocks it for this page, or
+offers no service worker, Linux starts from the network and nothing is
+kept. `hello` then says `storage: 'blocked'` and `start` says
+`keeping: 'blocked'`, so that the course can tell the learner. What needs
+storage (`save`, `remove`, `keep`, `estimate`) fails with
+`storage-blocked` and a sentence for the learner.
+
+A Wi-Fi network may answer with its sign-in page, with status 200, and the
+browser may keep that page for ten minutes as if it were the file. A web
+page in place of another kind of file is therefore asked for once more,
+past the browser's cache, and then counts as a failure. If the import of
+the start modules fails all the same, all six are fetched once more in the
+same way.
+
 These checks only decide what the project's own page starts. They never
 delete or change saved files. Removal is only on the learner's request.
 
@@ -284,14 +298,14 @@ general message for a code it does not know.
 
 | Command | Result |
 | --- | --- |
-| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true`; `features`, above |
+| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true`; `storage`: `blocked` when this browser lets the page keep nothing, else `ok`; `features`, above |
 | `status` | this version's row of `status.json`, or `reachable: false`; `memory`: the guest's memory and the emulator's WebAssembly memory in bytes while Linux runs, else `null` |
 | `usage` | `kept` and `total` (files and bytes) for this version, `saved`, `keep`, and `others`: every other runtime version's cache on this site, with what it holds |
 | `save` | counts of reused, fetched and replaced files, `complete`, errors, `code: 'quota'` when the device was full, `resumed`. Args: `{resume: true}` |
 | `verify` | every kept or saved file read back and checked |
 | `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. It does not stop a running Linux: with keeping on, the files the guest reads next are kept again at once, after the notices and the manifest. Stop Linux first, or turn keeping off, to keep nothing more. |
 | `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
-| `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally. A second `start` during a start gets the same reply |
+| `start` | `restored`, `saved`, `kept`, `keeping` (`on`, `off` when the learner turned it off, or `blocked` when the browser keeps nothing on this visit), what `status.json` said, and `fallback` when a restore failed and Linux booted normally. A second `start` during a start gets the same reply |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err`. With `interrupt: true`, `interrupt` reaches a program that handles Ctrl+C; this costs about 0.1 s |
 | `interrupt` | Ctrl+C. Linux and its files stay. It goes to the script of a `run`, or to a `check`, that is under way: the reply is `{interrupted, ended}`, and the `run` itself ends with `interrupted: true` and its status, 130 for a program that Ctrl+C ended. A script that has not ended after 2 seconds, or one run without `interrupt: true`, is killed: status 137. The reply always comes within about 8 seconds. `ended: false` then means that Linux cannot end the script, as when it is short of memory: offer `stop`, and `start` again. `{force: false}` kills nothing. With nothing of that kind under way, it goes to the program that `open` started, and the reply also has `answer`, as `more` gives it. A program that handles Ctrl+C goes on: `close` stops it |
 | `open` | `{directory, program, seconds}`: start a built program on a terminal of its own, to type into. One at a time. The reply, here and for `type`, `more`, `end` and `close`, is `{state, status, ms, out}`: `state` is `wait` (for a line), `run` (still running: call `more`), `exit`, `time` (it ran for `seconds`), `output` (it wrote 48 kB), `stop` or `gone`. `ms` is the time it ran. Waiting for the learner does not count. A program with a child or a thread that runs on is not waiting: it is `run`, also when it asks for a line, and its time counts |
@@ -313,7 +327,8 @@ CHROMIUM=$(command -v google-chrome) node offline/late.cjs OUT/site VERSION
 
 `late.cjs` holds back a disk file during the first GCC build: for good, for
 40 seconds, until the learner stops the build, with a 404, or with a web
-page in place of the file. It also stops Linux during a start. The page must
+page in place of the file. It also stops Linux during a start, gives a web page in place
+of a start module, and starts Linux in a browser that blocks storage. The page must
 hear of the network, never get a compiler error for it, and build again
 when the network is back. v0.2.0-rc.1 and rc.2 fail it.
 

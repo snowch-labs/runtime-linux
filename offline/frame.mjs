@@ -142,17 +142,24 @@ async function attempt(url, init, fetcher, stallMs, moved) {
   }
 }
 
+// A web page in place of another kind of file, as the sign-in page of a Wi-Fi
+// network sends with status 200. The browser may keep it for ten minutes as
+// if it were the file. As in sw.js.
+export const wrongFile = (url, response) => !/(?:\/|\.html)$/.test(String(url).replace(/[?#].*/s, '')) &&
+  /^text\/html\b/i.test(response.headers.get('content-type') ?? '');
+
 // Fetch one file and read all of it. Tries again when the server is busy,
 // the connection breaks or nothing arrives for stallMs, and backs off on a
 // 429. Gives up after `tries`, after quietMs without a byte, or after a
-// second try while the device says it is offline. Resolves to
+// second try while the device says it is offline. A web page in place of the
+// file gets one more try, past the browser's HTTP cache. Resolves to
 // {response, buffer}. The failure says what the last try met: status,
 // stalled, or neither when the network could not be reached.
 export async function download(url, {fetcher = fetch, init = {}, sleep = wait, tries = 6, stallMs = STALL_MS,
   quietMs = QUIET_MS, onRetry, now = Date.now, offline = isOffline} = {}) {
   // Only bytes past the furthest point so far count as moving, so a file that
   // is cut off at the same place each time does not go on for ever.
-  let last = now(), furthest = 0;
+  let last = now(), furthest = 0, wrong = 0;
   for (let n = 1; ; n++) {
     let got, error;
     try {
@@ -163,9 +170,14 @@ export async function download(url, {fetcher = fetch, init = {}, sleep = wait, t
     } catch (e) {
       error = e;
     }
-    if (got?.buffer) return got;
+    if (got?.buffer) {
+      if (!wrongFile(url, got.response)) return got;
+      wrong++;
+      error = Error('another file came in its place');
+      got = null;
+    }
     const status = got?.response.status;
-    if (n >= tries || now() - last >= quietMs || (status && !AGAIN.includes(status)) || (n > 1 && offline())) {
+    if (n >= tries || wrong > 1 || now() - last >= quietMs || (status && !AGAIN.includes(status)) || (n > 1 && offline())) {
       throw Object.assign(Error(url + ' ' + (status ?? String(error?.message || error))),
         {status, stalled: error?.stalled === true, url});
     }
@@ -398,8 +410,12 @@ class Refused extends Error {
   }
 }
 
+const BLOCKED = 'This browser does not let this page keep files. Linux works, but it needs the network each time. ' +
+  'To save it, allow site data for this site, or leave the private window, then reload the page.';
+
 // The frame's commands. env: {base, version, runtime, caches, fetcher,
-// activated, importRuntime, importConsole, storage, emit, missing, online, settle}.
+// activated, importRuntime, importConsole, worker, storage, emit, missing,
+// online, settle}. worker() says whether the worker that keeps files is there.
 // activated() says whether the learner just acted. emit(event) sends an
 // event to every connected port. missing() lists the files the worker could
 // not get. settle() waits for late worker messages.
@@ -427,9 +443,18 @@ export function commands(env) {
       calm();
     }
   }
-  const exists = async (cache = name) => (await env.caches.keys()).includes(cache);
+  // Linux needs no storage. A browser may have none for this page, or block
+  // it, as with cookies off or in some private windows. Then nothing is kept,
+  // and a start goes on from the network.
+  const names = async () => { try { return await env.caches.keys(); } catch { return null; } };
+  const blocked = async () => await names() === null;
+  async function needStorage() {
+    if (await blocked()) throw new Refused('storage-blocked', BLOCKED);
+  }
+  const exists = async (cache = name) => (await names() ?? []).includes(cache);
   const settings = async () => (await exists(SETTINGS)) ? env.caches.open(SETTINGS) : null;
   async function keeping() {
+    if (await blocked()) return false;
     const hit = await (await settings())?.match(keepKey(base));
     return !hit || (await hit.json().catch(() => ({}))).on !== false;
   }
@@ -594,7 +619,10 @@ export function commands(env) {
     running = {vm, guest, restored, owner, ended, reject};
     admitted = true;
     if (late) lateStatus(running);
-    return {version, restored, saved, kept, status: judged, checked, fallback: failure};
+    // Whether the files of this visit are kept: `blocked` when the browser
+    // has no storage or no worker for this page, `off` when the learner said so.
+    const files = await blocked() || await env.worker?.() === false ? 'blocked' : await keeping() ? 'on' : 'off';
+    return {version, restored, saved, kept, keeping: files, status: judged, checked, fallback: failure};
   }
   return {
     async hello() {
@@ -602,7 +630,7 @@ export function commands(env) {
       const sets = manifest ? Object.fromEntries(Object.entries(await setsHeld(base, manifest, cache))
         .map(([name, set]) => [name, set.saved])) : {};
       return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets,
-        features: [...FEATURES]};
+        storage: await blocked() ? 'blocked' : 'ok', features: [...FEATURES]};
     },
     async status() {
       const read = await readStatus(base, version, env.fetcher);
@@ -619,7 +647,7 @@ export function commands(env) {
       const total = manifest ? totals(manifest) : null;
       const sets = manifest ? await setsHeld(base, manifest, cache) : null;
       const others = [];
-      for (const cache of await env.caches.keys()) {
+      for (const cache of await names() ?? []) {
         if (!cache.startsWith('runtime ') || cache === name || cache === SETTINGS) continue;
         const folder = cache.slice('runtime '.length);
         const v = new URL(folder).pathname.split('/').at(-2);
@@ -635,6 +663,7 @@ export function commands(env) {
     // add-ons to save with core; every file when left out. resume: true
     // carries on a save the learner asked for earlier, without a new request.
     async save({sets: names, resume = false} = {}, progress, user = false) {
+      await needStorage();
       const asked = user || env.activated();
       const before = await state();
       if (!asked && !(resume && names === undefined && before.saved !== 'none')) throw new Refused('needs-user-action',
@@ -666,6 +695,7 @@ export function commands(env) {
     // learner's request. The keep setting stays as it is.
     async remove({version: v} = {}) {
       if (!env.activated()) throw new Refused('needs-user-action', 'Removing saved files needs the learner to ask for it.');
+      await needStorage();
       const target = v === undefined || v === version ? name : other(v).cache;
       return {removed: await env.caches.delete(target)};
     },
@@ -675,6 +705,7 @@ export function commands(env) {
       if (typeof on !== 'boolean') throw new Refused('bad-request', 'keep needs on: true or false.');
       if (!env.activated()) throw new Refused('needs-user-action',
         'Changing the keep setting needs the learner to ask for it: call keep from a click.');
+      await needStorage();
       const cache = await env.caches.open(SETTINGS);
       await cache.put(keepKey(base), new Response(JSON.stringify({on}), {headers: {'content-type': 'application/json'}}));
       return {keep: on};
@@ -741,7 +772,9 @@ export function commands(env) {
       return {stopped: true};
     },
     async estimate() {
-      const {usage, quota} = await env.storage.estimate();
+      const {usage, quota} = await (async () => env.storage.estimate())().catch(() => {
+        throw new Refused('storage-blocked', BLOCKED);
+      });
       return {usage, quota, persisted: await env.storage.persisted?.().catch(() => null) ?? null};
     },
   };
@@ -773,8 +806,9 @@ export async function workerReady(container, {sleep = wait, ms = 10000, tries = 
         await container.register('sw.js', {scope: './'});
         await container.ready;
         return true;
-      } catch {
-        if (n >= tries) return false;
+      } catch (error) {
+        // A browser that does not allow a worker says so each time.
+        if (n >= tries || error?.name === 'SecurityError') return false;
         await sleep(500 * n);
       }
     }
@@ -787,16 +821,26 @@ export async function workerReady(container, {sleep = wait, ms = 10000, tries = 
 // Fetch every start module with time limits and retries, then import the
 // first. A browser gives an import neither, and a module that failed once
 // may fail again until the page is reloaded. The import takes the bytes from
-// the worker's cache or the browser's. loadMs is for the import itself.
+// the worker's cache or the browser's, so each file must be the right kind
+// first. If the import fails all the same, every file is fetched again, past
+// the browser's cache, for one more. loadMs is for the import itself.
 export async function loadRuntime(base, {fetcher = fetch, load = (url) => import(url), loadMs = 30000, ...options} = {}) {
   let timer;
-  try {
-    const get = (name) => download(new URL(name, base).href, {fetcher, ...options});
+  const round = async (init) => {
+    const get = (name) => download(new URL(name, base).href, {fetcher, init, ...options});
     // Asked for now, so that the worker keeps them, but not waited for.
     for (const name of LATER) get(name).catch(() => {});
     await Promise.all(START_MODULES.filter((name) => !LATER.includes(name)).map(get));
-    return await Promise.race([load(new URL('runtime.mjs', base).href),
+    clearTimeout(timer);
+    return await Promise.race([load(new URL('runtime.mjs', base).href).catch((error) => { throw Object.assign(Error(
+      String(error?.message || error)), {load: true}); }),
       new Promise((_, reject) => { timer = setTimeout(reject, loadMs, Error('runtime.mjs did not load')); })]);
+  };
+  try {
+    return await round({}).catch((error) => {
+      if (!error.load) throw error;
+      return round({cache: 'reload'});
+    });
   } catch (error) {
     const missing = START_MODULES.filter((name) => String(error?.url).endsWith('/' + name));
     if ((options.offline ?? isOffline)()) throw new Refused('offline-missing', 'Linux could not be loaded. It needs a ' +
@@ -833,16 +877,22 @@ function page() {
   const base = new URL('./', import.meta.url).href;
   const version = new URL(base).pathname.split('/').at(-2);
   const runtimeName = new URL(base).pathname.split('/').at(-3);
-  const ready = workerReady(navigator.serviceWorker);
+  // Reading either may throw when the browser blocks storage for this page.
+  const allowed = (read) => { try { return read() ?? null; } catch { return null; } };
+  const container = allowed(() => navigator.serviceWorker);
+  const ready = container ? workerReady(container) : Promise.resolve(false);
   const ports = new Set();
   const missing = missingFiles();
-  navigator.serviceWorker.addEventListener('message', ({data}) => {
+  container?.addEventListener('message', ({data}) => {
     if (data?.type === 'runtime-missing' && typeof data.path === 'string') missing.add(data.path);
   });
-  const calm = () => navigator.serviceWorker.controller?.postMessage({type: 'runtime-calm'});
+  const calm = () => container?.controller?.postMessage({type: 'runtime-calm'});
   addEventListener('pagehide', calm);
   const handlers = commands({
-    base, version, runtime: runtimeName, caches, storage: navigator.storage, fetcher: (...a) => fetch(...a),
+    base, version, runtime: runtimeName,
+    // Without a worker, a kept file would never be used.
+    caches: container && allowed(() => caches), storage: allowed(() => navigator.storage),
+    worker: () => ready, fetcher: (...a) => fetch(...a),
     activated: () => navigator.userActivation ? navigator.userActivation.isActive : false,
     emit: (event) => { for (const port of ports) port.postMessage(event); },
     missing: () => missing.list(),
@@ -850,7 +900,7 @@ function page() {
     calm,
     settle: () => new Promise((resolve) => setTimeout(resolve, 500)),
     importRuntime: async () => {
-      if (await ready) await controlled(navigator.serviceWorker);
+      if (await ready) await controlled(container);
       return loadRuntime(base);
     },
     // source: whether the guest part must be built, and so its text is needed.
@@ -865,7 +915,7 @@ function page() {
   const button = document.getElementById('save');
   const state = document.getElementById('state');
   const show = (text) => { state.textContent = text; };
-  handlers.hello().then(({saved}) => show(saved === 'complete' ? 'Saved for offline use.' :
+  handlers.hello().then(({saved, storage}) => show(storage === 'blocked' ? BLOCKED : saved === 'complete' ? 'Saved for offline use.' :
     saved === 'partial' ? 'The saved copy is incomplete. Save again to finish it.' : 'Not saved for offline use.'));
   button.addEventListener('click', async () => {
     button.disabled = true;
@@ -892,4 +942,4 @@ function page() {
   if (parent !== window) parent.postMessage({type: 'runtime-frame-ready', version}, location.origin);
 }
 
-if (globalThis.document && globalThis.navigator?.serviceWorker) page();
+if (globalThis.document) page();
