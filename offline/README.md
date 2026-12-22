@@ -200,6 +200,20 @@ first reads `status.json`:
   update offer;
 - unreadable, as when offline, or no answer in 4 seconds: it starts.
 
+A start needs no storage. When the browser blocks it for this page, or
+offers no service worker, Linux starts from the network and nothing is
+kept. `hello` then says `storage: 'blocked'` and `start` says
+`keeping: 'blocked'`, so that the course can tell the learner. What needs
+storage (`save`, `remove`, `keep`, `estimate`) fails with
+`storage-blocked` and a sentence for the learner.
+
+A Wi-Fi network may answer with its sign-in page, with status 200, and the
+browser may keep that page for ten minutes as if it were the file. A web
+page in place of another kind of file is therefore asked for once more,
+past the browser's cache, and then counts as a failure. If the import of
+the start modules fails all the same, all six are fetched once more in the
+same way.
+
 These checks only decide what the project's own page starts. They never
 delete or change saved files. Removal is only on the learner's request.
 
@@ -253,14 +267,14 @@ A waiting `run` ends with the same code and message.
 
 | Command | Result |
 | --- | --- |
-| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true` |
+| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true`; `storage`: `blocked` when this browser lets the page keep nothing, else `ok` |
 | `status` | this version's row of `status.json`, or `reachable: false`; `memory`: the guest's memory and the emulator's WebAssembly memory in bytes while Linux runs, else `null` |
 | `usage` | `kept` and `total` (files and bytes) for this version, `saved`, `keep`, and `others`: every other runtime version's cache on this site, with what it holds |
 | `save` | counts of reused, fetched and replaced files, `complete`, errors, `code: 'quota'` when the device was full, `resumed`. Args: `{resume: true}` |
 | `verify` | every kept or saved file read back and checked |
 | `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. It does not stop a running Linux: with keeping on, the files the guest reads next are kept again at once, after the notices and the manifest. Stop Linux first, or turn keeping off, to keep nothing more. |
 | `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
-| `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
+| `start` | `restored`, `saved`, `kept`, `keeping` (`on`, `off` when the learner turned it off, or `blocked` when the browser keeps nothing on this visit), what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err` |
 | `stop` | stops the runtime |
 | `estimate` | storage usage, quota and whether it is persistent |

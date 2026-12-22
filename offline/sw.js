@@ -58,10 +58,13 @@ async function keeping() {
 
 // Fetch one file whole, with time limits and retries: STALL_MS without a
 // byte ends a try. Resolves to a response made of the bytes, or to the
-// server's own answer when that is a definite failure. As download() in
-// frame.mjs.
+// server's own answer when that is a definite failure. A web page in place
+// of another kind of file gets one more try. As download() in frame.mjs.
+const wrongFile = (url, response) => !/(?:\/|\.html)$/.test(String(url).replace(/[?#].*/s, '')) &&
+  /^text\/html\b/i.test(response.headers.get('content-type') ?? '');
 const STALL_MS = 15000, AGAIN = [408, 429, 500, 502, 503, 504];
 async function whole(request, init = {}, tries = 4) {
+  let wrong = 0;
   for (let n = 1; ; n++) {
     const controller = new AbortController();
     let timer;
@@ -83,6 +86,10 @@ async function whole(request, init = {}, tries = 4) {
           parts.push(value);
           alive();
         }
+        if (wrongFile(request.url ?? request, response)) {
+          wrong++;
+          throw Error('Another file came in its place');
+        }
         const {url, redirected, type} = response;
         return Object.assign(new Response(new Blob(parts), {headers: {'content-type':
           response.headers.get('content-type') || 'application/octet-stream'}}), {from: {url, redirected, type}});
@@ -94,7 +101,7 @@ async function whole(request, init = {}, tries = 4) {
     } finally {
       clearTimeout(timer);
     }
-    if (failed && (n >= tries || (n > 1 && self.navigator?.onLine === false))) throw failed;
+    if (failed && (n >= tries || wrong > 1 || (n > 1 && self.navigator?.onLine === false))) throw failed;
     await new Promise((resolve) => setTimeout(resolve, response?.status === 429 ? 5000 * n : 500 * 2 ** (n - 1)));
   }
 }
@@ -200,8 +207,11 @@ async function keepFrame() {
   for (const name of FIRST) {
     const url = SCOPE + name;
     if (await cache.match(url)) continue;
-    const response = await whole(url, {cache: 'force-cache', redirect: 'error'}, 2).catch(() => null);
-    if (response) await keep(url, response);
+    // The browser may hold another file for this address: then ask the network.
+    for (const from of ['force-cache', 'reload']) {
+      const response = await whole(url, {cache: from, redirect: 'error'}, 2).catch(() => null);
+      if (response && await keep(url, response)) break;
+    }
   }
 }
 
@@ -230,7 +240,8 @@ async function answer(event, request, url) {
   // The folder address is the notices page, as Pages serves it.
   const path = url.origin + url.pathname === SCOPE ? SCOPE + 'index.html' : url.origin + url.pathname;
   // cacheName does not create the cache, so a visitor who keeps nothing has none.
-  const saved = await self.caches.match(path, {cacheName: CACHE});
+  // It fails when the browser has come to block storage: then nothing is kept.
+  const saved = await self.caches.match(path, {cacheName: CACHE}).catch(() => null);
   if (saved) return saved;
   let response;
   try {

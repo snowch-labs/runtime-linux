@@ -116,7 +116,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   const {caches, env: e, s} = env();
   const commands = frame.commands(e);
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-linux', version: VERSION, base: BASE, saved: 'none',
-    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc, sets: {}});
+    kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc, sets: {}, storage: 'ok'});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);
@@ -278,9 +278,10 @@ function basic(body, init) {
 
 // Load sw.js as a classic worker script into a fake worker scope.
 // net(url, init) answers the network; it gets the files of FILES by default.
-// httpCache: what the browser's HTTP cache holds (cache: 'force-cache').
+// httpCache: what the browser's HTTP cache holds (cache: 'force-cache'), as
+// names, or as names and contents. blocked: the browser blocks storage.
 // The worker's own waits run a thousand times faster.
-function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, httpCache = ['frame.html', 'frame.mjs']} = {}) {
+function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, httpCache = ['frame.html', 'frame.mjs'], blocked = false} = {}) {
   const listeners = {};
   const toNetwork = [], posted = [], waits = [], fromHttpCache = [];
   const manifest = bytes(manifestOf(files));
@@ -294,7 +295,7 @@ function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, h
     addEventListener: (type, fn) => { listeners[type] = fn; },
     navigator: {onLine},
     clients: {claim: async () => 'claimed', get: async (id) => ({postMessage: (m) => posted.push({id, m})})},
-    caches: {open: (n) => caches.open(n),
+    caches: blocked ? BLOCKED : {open: (n) => caches.open(n),
       match: async (url, {cacheName}) => caches.all.has(cacheName) ? caches.all.get(cacheName).match(url) : undefined},
   };
   scope.self = scope;
@@ -305,9 +306,9 @@ function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, h
       const url = typeof input === 'string' ? input : input.url;
       if (init.cache === 'force-cache') {
         const path = url.slice(BASE.length);
-        if (httpCache.includes(path)) {
+        if (Array.isArray(httpCache) ? httpCache.includes(path) : path in httpCache) {
           fromHttpCache.push(url);
-          return basic(files[path]);
+          return basic(Array.isArray(httpCache) ? files[path] : httpCache[path]);
         }
       }
       toNetwork.push(url);
@@ -897,4 +898,123 @@ test('the worker tries a script and its notices again, and lets the loader\'s re
   const down = worker({net: async () => { throw TypeError('network'); }, onLine: false});
   await assert.rejects(down.request(BASE + 'runtime.mjs', {destination: 'script'}), /network/);
   assert.equal(down.toNetwork.filter((u) => u.endsWith('/runtime.mjs')).length, 2);
+});
+
+// A browser that blocks storage: every use of the caches fails.
+const refused = () => { throw Object.assign(Error('The operation is insecure.'), {name: 'SecurityError'}); };
+const BLOCKED = {keys: async () => refused(), open: async () => refused(), match: async () => refused(), delete: async () => refused()};
+
+test('Linux starts without storage, keeps nothing, and says so', async () => {
+  for (const caches of [BLOCKED, null]) {
+    const t = env();
+    const commands = frame.commands({...t.env, caches, storage: null});
+    const hello = await commands.hello();
+    assert.deepEqual([hello.storage, hello.saved, hello.keep], ['blocked', 'none', false]);
+    const started = await commands.start();
+    assert.deepEqual([started.restored, started.keeping, started.kept.files], [true, 'blocked', 0]);
+    assert.equal((await commands.run({script: 'x'})).out, 'ran x');
+    assert.deepEqual([(await commands.usage()).others, (await commands.verify()).saved], [[], 'none']);
+    // What needs storage says so in plain words.
+    for (const [cmd, args] of [['save', {}], ['remove', {}], ['keep', {on: true}], ['estimate']])
+      await assert.rejects(commands[cmd](args), {code: 'storage-blocked', message: /does not let this page keep files/}, cmd);
+  }
+  // With storage: kept, turned off by the learner, or no worker on this visit.
+  const t = env();
+  const commands = frame.commands(t.env);
+  assert.equal((await commands.hello()).storage, 'ok');
+  assert.equal((await commands.start()).keeping, 'on');
+  await commands.stop();
+  await commands.keep({on: false});
+  assert.equal((await commands.start()).keeping, 'off');
+  assert.equal((await frame.commands({...env().env, worker: async () => false}).start()).keeping, 'blocked');
+});
+
+test('the worker still passes files on when storage is blocked', async () => {
+  const w = worker({blocked: true});
+  assert.equal(await w.request(BASE + 'runtime.mjs'), 'module runtime.mjs');
+  assert.deepEqual(w.toNetwork, [BASE + 'runtime.mjs']);
+});
+
+test('the frame says it is ready in a browser with no worker, or that blocks it', async (t) => {
+  const navigators = [{onLine: true}, {onLine: true, get serviceWorker() { return refused(); }},
+    {onLine: true, serviceWorker: {register: async () => refused(), ready: new Promise(() => {}), addEventListener() {}}}];
+  const old = new Map(['document', 'navigator', 'caches', 'location', 'parent', 'window', 'addEventListener']
+    .map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  const set = (name, value) => Object.defineProperty(globalThis, name, {value, configurable: true, writable: true});
+  t.after(() => { for (const [name, was] of old) was ? Object.defineProperty(globalThis, name, was) : delete globalThis[name]; });
+  for (const [i, navigator] of navigators.entries()) {
+    const said = [], heard = {}, page = {save: {addEventListener() {}}, state: {}};
+    set('document', {getElementById: (id) => page[id]});
+    set('navigator', navigator);
+    set('caches', BLOCKED);
+    set('location', {origin: 'https://example.test'});
+    set('window', globalThis);
+    set('parent', {postMessage: (data) => said.push(data)});
+    set('addEventListener', (type, fn) => { heard[type] = fn; });
+    await import('./frame.mjs?page=' + i);
+    assert.equal(said[0]?.type, 'runtime-frame-ready');
+    const {port1, port2} = new MessageChannel();
+    t.after(() => port1.close());
+    const next = () => new Promise((resolve) => { port1.onmessage = ({data}) => resolve(data); });
+    const connected = next();
+    heard.message({origin: location.origin, source: parent, data: {type: 'connect'}, ports: [port2]});
+    assert.equal((await connected).ok, true);
+    const answer = next();
+    port1.postMessage({id: 1, cmd: 'hello'});
+    assert.equal((await answer).result.storage, 'blocked');
+    assert.match(page.state.textContent, /does not let this page keep files/);
+  }
+});
+
+// A Wi-Fi network's sign-in page, with status 200, that the browser may keep.
+const signIn = () => basic('<!doctype html><title>Sign in</title>', {headers: {'content-type': 'text/html; charset=utf-8'}});
+
+test('a web page in place of a file is asked for again, past the browser\'s cache', async () => {
+  const s = site();
+  // As a browser: a wrong answer stays in its cache until a request goes past it.
+  const kept = new Map(['loader.mjs', 'runtime.mjs'].map((n) => [BASE + n, true]));
+  const how = [];
+  const fetcher = async (url, init = {}) => {
+    if (url === BASE + 'loader.mjs') how.push(init.cache);
+    if (init.cache === 'reload') kept.delete(url);
+    return kept.has(url) ? signIn() : s.fetcher(url, init);
+  };
+  const load = async () => kept.size ? Promise.reject(TypeError('Failed to fetch module')) : 'module';
+  assert.equal(await frame.loadRuntime(BASE, {fetcher, load, sleep: noSleep}), 'module');
+  assert.deepEqual(how, [undefined, 'reload']);
+  // It stays: the network is named, after one more try.
+  let asked = 0;
+  await assert.rejects(frame.loadRuntime(BASE, {fetcher: async (url) => { asked += url.endsWith('/loader.mjs'); return signIn(); },
+    load, sleep: noSleep}), {code: 'network'});
+  assert.equal(asked, 2);
+  // A web page that is asked for is right.
+  const page = await frame.download(BASE + 'index.html', {fetcher: async () => signIn(), sleep: noSleep});
+  assert.match(new TextDecoder().decode(page.buffer), /Sign in/);
+});
+
+test('a start whose import fails gets every file again, once, past the browser\'s cache', async () => {
+  const s = site();
+  let loads = 0;
+  const load = async () => { if (++loads === 1) throw SyntaxError('Unexpected token'); return 'module'; };
+  assert.equal(await frame.loadRuntime(BASE, {fetcher: s.fetcher, load, sleep: noSleep}), 'module');
+  const asked = s.log.filter((r) => r.url === BASE + 'guest.mjs').map((r) => r.cache);
+  assert.deepEqual(asked, [undefined, 'reload']);
+  loads = 0;
+  await assert.rejects(frame.loadRuntime(BASE, {fetcher: s.fetcher, load: async () => { loads++; throw SyntaxError('x'); },
+    sleep: noSleep}), {code: 'network'});
+  assert.equal(loads, 2);
+});
+
+test('the worker does not hand a web page to an import, and keeps the frame from the network instead', async () => {
+  const how = [];
+  const w = worker({httpCache: {'frame.html': 'Sign in', 'frame.mjs': 'Sign in'}, net: async (url, init) => {
+    const path = url.slice(BASE.length);
+    how.push([path, init.cache]);
+    if (path === frame.MANIFEST) return basic(bytes(manifestOf(FILES)));
+    return path === 'runtime.mjs' && init.cache !== 'reload' ? signIn() : basic(FILES[path]);
+  }});
+  assert.equal(await w.request(BASE + 'runtime.mjs', {destination: 'script'}), 'module runtime.mjs');
+  assert.deepEqual(how.filter(([p]) => p === 'runtime.mjs').map(([, c]) => c), [undefined, 'reload']);
+  for (const name of ['frame.html', 'frame.mjs'])
+    assert.equal(await (await w.cache().match(BASE + name)).text(), FILES[name], name);
 });
