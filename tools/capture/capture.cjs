@@ -255,7 +255,10 @@ async function main([base, supplement, output]) {
   report.captures = captures.map((c, i) => ({
     ms: c.ms, browser: c.browser, raw: sealed[i].spec.raw, gzip: sealed[i].spec.bytes,
     raw_sha256: stage.sha(sealed[i].raw), gzip_sha256: sealed[i].spec.sha256,
+    // The terminal helper that TinyCC built in the guest from console.c.
+    console: c.console,
   }));
+  assert.deepEqual(captures[0].console, captures[1].console, 'The terminal helper differs between two captures');
   report.reproducible = difference(sealed[0].raw, sealed[1].raw);
   report.stage = stage.stage(tree, version, sealed[0], toolchain.helper);
   // Scan the snapshot as it will ship: the gzip in the tree, expanded with a

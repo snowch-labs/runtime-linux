@@ -237,7 +237,7 @@ class Assemble(Fixture):
         report = assemble.assemble(out, self.cache, open_url=self.serve())
         self.assertEqual(sorted(p.name for p in self.cache.iterdir()), sorted([assemble.BUNDLE, assemble.PAIRED]))
         self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.iterdir()), ['release', 'site'])
-        self.assertTrue((out/'site/v0.2.0-rc.2/SHA256SUMS').is_file())
+        self.assertTrue((out/'site/v0.2.0-rc.3/SHA256SUMS').is_file())
         self.assertEqual(report['source']['name'], assemble.BASE_NAME)
         self.assertEqual(report['rc4'], assemble.rc4())
         with self.assertRaisesRegex(ValueError, 'Output exists'):
@@ -269,7 +269,8 @@ class Pins(unittest.TestCase):
             'release': assemble.RELEASE_PAGE})
         self.assertEqual(rc4['licences']['bundle']['url'], assemble.FILES[assemble.BUNDLE][0])
         for url in (rc4['notices']['page'], rc4['licences']['page'], rc4['notices']['release']):
-            self.assertTrue(url.startswith('https://'), url)
+            # Not a Pages address: that goes with its version.
+            self.assertTrue(url.startswith('https://github.com/snowch-labs/course-and-lab-shared/releases/'), url)
 
     def test_release_files(self):
         for name, (url, size, pin) in assemble.FILES.items():

@@ -9,7 +9,8 @@
 // install.mjs at 2110b8bd6f11dcc908d5addafe097e6617525578, under the MIT terms
 // in tools/supplement/BUILD-LICENSE.txt. Changed from those files: the tool,
 // helper and pin come in as arguments; the helper is never fetched; the
-// TinyCC check is part of the capture; nothing from a course is loaded; the
+// TinyCC check is part of the capture; the terminal helper is built from
+// runtime/console.c and kept in the state; nothing from a course is loaded; the
 // copies in the host folder are removed before the state is saved, with a
 // marker file whose bytes capture.cjs then looks for in the state.
 
@@ -66,7 +67,11 @@ export async function capture(root, {tool, helper, helperPin, warmGcc = false, m
   if (await digest(program) !== helperPin) throw Error('Session helper mismatch');
   const {bootProfile, machineKey} = await import(new URL('loader.mjs', directory).href);
   const {connect} = await import(new URL('guest.mjs', directory).href);
-  const {tinycc, hidePlugin} = await import(new URL('runtime.mjs', directory).href);
+  const {tinycc, hidePlugin, waitForDisk} = await import(new URL('runtime.mjs', directory).href);
+  const {install: installConsole, TOOL} = await import(new URL('console.mjs', directory).href);
+  const response = await fetch(new URL('console.c', directory), {cache: 'no-store'});
+  if (!response.ok) throw Error('console.c ' + response.status);
+  const source = await response.text();
   const owner = new AbortController();
   const vm = await bootProfile('c-dev', directory.href, (e) => owner.abort(e),
     {compilerEvents: true, signal: owner.signal});
@@ -88,6 +93,16 @@ export async function capture(root, {tool, helper, helperPin, warmGcc = false, m
     // hidden. Before the GCC warm-up, so the warm-up links as a learner's
     // build will.
     await hidePlugin(guest);
+    // Let the guest wait for a slow disk (runtime.mjs).
+    await waitForDisk(guest);
+    // Build the helper that gives a learner's program a terminal, from this
+    // repository's console.c, with the TinyCC above. With no arguments it
+    // does nothing and ends with status 64.
+    await installConsole({guest, source, compile: (from, to) => tinycc.command + ' -o ' + to + ' ' + from +
+      tinycc.libraries});
+    const t = await guest.run('stat -c %s ' + TOOL + '; sha256sum < ' + TOOL + '; ' + TOOL);
+    const built = /^(\d+)\n([0-9a-f]{64})  -\n$/.exec(t.out);
+    if (t.status !== 64 || t.expired || !built) throw Error('Terminal helper failed: ' + JSON.stringify(t));
     if (warmGcc) {
       const g = await guest.run('mkdir /tmp/warm && cd /tmp/warm && cat > main.c && ' +
         'gcc -std=c17 -Wall -Wextra main.c -o next && ./next && cd / && rm -rf /tmp/warm', WARM);
@@ -112,7 +127,8 @@ export async function capture(root, {tool, helper, helperPin, warmGcc = false, m
     await new Promise((done) => setTimeout(done, 150));
     owner.signal.throwIfAborted();
     const bytes = new Uint8Array(await vm.save_state());
-    return {machine: machineKey(), encoded: bytes.toBase64(), probe: before};
+    return {machine: machineKey(), encoded: bytes.toBase64(), probe: before,
+      console: {bytes: Number(built[1]), sha256: built[2]}};
   } finally {
     await vm.destroy();
   }

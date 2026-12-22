@@ -6,7 +6,7 @@ const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 const {gzipSync} = require('node:zlib');
-const {readSums} = require('./stage.cjs');
+const {MODULES, readSums} = require('./stage.cjs');
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '.js': 'text/javascript',
@@ -18,10 +18,12 @@ const TYPES = {
 // '/runtime-linux/v0.2.0-rc.1/'. pages: extra fixed files by URL path.
 // options.pages: answer as GitHub Pages does (gzip for browsers, except files
 // that are gzip already, its cache and CORS headers). options.damage: a set of
-// tree paths whose first byte is flipped. options.tls: {key, cert} for HTTPS.
+// tree paths whose first byte is flipped. options.unsteady: the first request
+// for each file that the loader fetches gets a 503, half of the file, or no
+// answer at all, in turn; the next request for it is answered. options.tls: {key, cert} for HTTPS.
 function serve({tree, prefixes, pages, options = {}}) {
   const listed = new Set([...readSums(tree).keys(), 'SHA256SUMS']);
-  const log = [];
+  const log = [], seen = new Set();
   function answer(req, res) {
     const url = new URL(req.url, 'http://local');
     log.push({host: req.headers.host, path: url.pathname});
@@ -35,6 +37,16 @@ function serve({tree, prefixes, pages, options = {}}) {
       const relative = prefix && name.slice(prefix.length);
       if (!prefix || !listed.has(relative)) return res.writeHead(404).end();
       body = fs.readFileSync(path.join(tree, relative));
+      // A page imports the modules itself, before the loader's retries exist.
+      if (options.unsteady && !MODULES.includes(relative) && relative !== 'profile-data.mjs' && !seen.has(relative)) {
+        const fault = seen.size % 3;
+        seen.add(relative);
+        log.at(-1).fault = ['503', 'half', 'silent'][fault];
+        if (fault === 0) return res.writeHead(503).end();
+        if (fault === 2) return undefined;
+        res.writeHead(200, {'Content-Length': body.length});
+        return res.write(body.subarray(0, body.length >> 1), () => res.destroy());
+      }
       if (options.damage?.has(relative)) {
         body = Buffer.from(body);
         body[0] ^= 1;

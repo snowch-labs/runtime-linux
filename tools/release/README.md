@@ -114,7 +114,9 @@ tree in `testdata/tree-names.txt`.
   `runtime.json` from the site and the `main` of each consumer in
   `release/consumers.json`. `plan` does the same before a deploy retires a
   version. It stops if a consumer still pins the version, or if a site
-  cannot be read. A suspension never waits for this.
+  cannot be read. A suspension never waits for this. That stop comes after
+  the release is published, so run `consumers VERSION` for each version
+  that a release pull request retires, before it is merged.
 - `watch.py` acts on the hosting check: `gate` and `report`.
 
 Release notes live in `release/notes/`. Placeholders such as

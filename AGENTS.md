@@ -127,13 +127,19 @@ any other GCC code is linked in. Do not change that check to pass.
 ## Runtime modules and snapshot
 
 `runtime/` holds the modules served beside the base files: the loader,
-its session, ping and guest modules, and `runtime.mjs`,
-which restores the snapshot or boots normally. A restore gives up, and
-the runtime boots normally, after 15 seconds with no progress or 10
-minutes in all. Every guest script runs with `ulimit -f 96` and
+its session, ping and guest modules, `runtime.mjs`,
+which restores the snapshot or boots normally, and the terminal helper
+`console.mjs` with its guest part `console.c`. The loader tries each file
+again when it fails, or when no byte comes for 15 seconds, and gives it up
+after about a minute without a byte. A file that keeps moving is never cut
+off. A restore that gives up, or takes 10 minutes in all, falls back to a
+normal boot. A needed file that never comes ends the start, or stops Linux,
+with an error that has `network: true`. Every guest script runs with `ulimit -f 96` and
 `PYTHONDONTWRITEBYTECODE=1`. The LLVM linker plugin is hidden from
 binutils in every session, so `ar`, `nm` and `ranlib` need no Clang
-blocks. `tools/capture/` adds them
+blocks. `guest.mjs` records each script's process id, so `interrupt()` can
+signal the script over the guest's other serial line. `tools/capture/` adds
+the modules
 to the base tree, captures the snapshot in headless Chrome on 127.0.0.1,
 binds it to `https://snowch-labs.github.io/runtime-linux/<version>/` and
 checks it. See its [README](tools/capture/README.md). The
