@@ -286,7 +286,7 @@ function basic(body, init) {
 // net(url, init) answers the network; it gets the files of FILES by default.
 // httpCache: what the browser's HTTP cache holds (cache: 'force-cache').
 // The worker's own waits run a thousand times faster.
-function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, httpCache = ['frame.html', 'frame.mjs']} = {}) {
+function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, httpCache = ['frame.html', 'frame.mjs'], calm = true} = {}) {
   const listeners = {};
   const toNetwork = [], posted = [], waits = [], fromHttpCache = [];
   const manifest = bytes(manifestOf(files));
@@ -335,7 +335,10 @@ function worker({caches = new FakeCaches(), files = FILES, net, onLine = true, h
     }
   }
   const cache = () => caches.all.get(frame.cacheName(BASE));
-  return {listeners, request, toNetwork, fromHttpCache, posted, caches, cache};
+  // The frame's word that nothing starts or runs.
+  const rest = () => listeners.message({data: {type: 'runtime-calm'}});
+  if (calm) rest();
+  return {listeners, rest, request, toNetwork, fromHttpCache, posted, caches, cache};
 }
 
 test('the worker answers from the cache in its scope and nothing else', async () => {
@@ -378,6 +381,58 @@ test('the worker keeps what the runtime fetches when it matches the manifest', a
   await w.request(BASE + 'other.bin');
   assert.equal(cache.map.has(BASE + 'loader.mjs'), false);
   assert.equal(cache.map.has(BASE + 'other.bin'), false);
+});
+
+test('a first visit fetches the notices only when the frame is calm, and then keeps them first', async () => {
+  const w = worker({calm: false});
+  const first = w.request(BASE + 'runtime.mjs'), second = w.request(BASE + 'loader.mjs');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(w.toNetwork.sort(), [BASE + 'loader.mjs', BASE + 'runtime.mjs'], 'only what the start asked for');
+  assert.equal(w.cache(), undefined);
+  w.rest();
+  await Promise.all([first, second]);
+  const kept = [...w.cache().map.keys()].map((url) => url.slice(BASE.length));
+  const files = ['runtime.mjs', 'loader.mjs'].map((n) => kept.indexOf(n));
+  assert.ok(files.every((at) => at > kept.indexOf(frame.MANIFEST)), kept.join());
+  assert.ok(NOTICES.every((n) => kept.includes(n) && kept.indexOf(n) < kept.indexOf(frame.MANIFEST)), kept.join());
+  // A frame that never says so: the worker does not wait for ever.
+  const silent = worker({calm: false});
+  await silent.request(BASE + 'runtime.mjs');
+  assert.ok(silent.cache().map.has(BASE + 'runtime.mjs'));
+  // Turned off while the files were held: nothing is kept.
+  const caches = new FakeCaches();
+  const off = worker({caches, calm: false});
+  const held = off.request(BASE + 'runtime.mjs');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await frame.commands({...env().env, caches}).keep({on: false});
+  off.rest();
+  await held;
+  assert.equal(off.cache(), undefined);
+  assert.equal(off.toNetwork.length, 1);
+});
+
+test('the frame says it is calm after the start and the first build, not between them', async (t) => {
+  let calm = 0;
+  const e = env();
+  const commands = frame.commands({...e.env, calm: () => calm++});
+  t.mock.timers.enable({apis: ['setTimeout']});
+  await commands.start();
+  t.mock.timers.tick(frame.CALM_MS - 1);
+  assert.equal(calm, 0);
+  const run = commands.run({script: 'hang'});
+  t.mock.timers.tick(frame.CALM_MS * 10);
+  assert.equal(calm, 0, 'a build is under way');
+  e.fail(Error('boom'));
+  await Promise.resolve();
+  t.mock.timers.runAll();
+  t.mock.timers.reset();
+  await assert.rejects(run);
+  const again = env();
+  const more = frame.commands({...again.env, calm: () => calm++});
+  await more.start();
+  await more.run({script: 'x'});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calm, 0);
 });
 
 test('the worker keeps nothing that differs, and nothing when keeping is off', async () => {

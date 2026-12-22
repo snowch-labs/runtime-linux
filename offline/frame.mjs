@@ -382,6 +382,9 @@ export function crashed(error, missing = [], online = true, where = () => null) 
   return {code: 'crash', detail: {cause}, error: 'Linux stopped unexpectedly (' + cause + '). Start Linux again.'};
 }
 
+// How long nothing must run before the worker keeps what it holds.
+export const CALM_MS = 3000;
+
 // How long a start with kept or saved files waits for status.json.
 export const STATUS_MS = 4000;
 
@@ -402,7 +405,26 @@ export function commands(env) {
   const {base, version} = env;
   const name = cacheName(base);
   const open = () => env.caches.open(name);
-  let running = null, queue = Promise.resolve();
+  let running = null, queue = Promise.resolve(), busy = 0, still;
+  // Tell the worker when nothing starts or runs, so that the notices of a
+  // first visit do not compete with the first build. ms: a page often builds
+  // just after a start, and runs just after a build.
+  function calm(ms = CALM_MS) {
+    clearTimeout(still);
+    if (busy) return;
+    still = setTimeout(() => env.calm?.(), ms);
+    still.unref?.();
+  }
+  async function under(work) {
+    busy++;
+    clearTimeout(still);
+    try {
+      return await work();
+    } finally {
+      busy--;
+      calm();
+    }
+  }
   const exists = async (cache = name) => (await env.caches.keys()).includes(cache);
   const settings = async () => (await exists(SETTINGS)) ? env.caches.open(SETTINGS) : null;
   async function keeping() {
@@ -491,7 +513,7 @@ export function commands(env) {
         current.reach = false;
       }
     };
-    const job = queue.then(() => Promise.race([one(), ended]));
+    const job = under(() => queue.then(() => Promise.race([one(), ended])));
     queue = job.catch(() => {});
     return job;
   }
@@ -608,7 +630,7 @@ export function commands(env) {
     // withdrawn this version for a rights reason, and only if the start
     // modules it holds match the manifest. Any file in the cache counts,
     // with or without a manifest beside it.
-    async start() {
+    start: () => under(async () => {
       if (running) return {version, restored: running.restored, already: true};
       const {saved, kept, manifest: own, cache} = await state();
       let judged = null, checked = null, late = false;
@@ -652,7 +674,7 @@ export function commands(env) {
       admitted = true;
       if (late) lateStatus(running);
       return {version, restored, saved, kept, status: judged, checked, fallback: failure};
-    },
+    }),
     // Run a shell script in the guest. One at a time. A crash ends it.
     // interrupt: true lets Ctrl+C reach a program that handles it.
     run: ({script, input = '', interrupt = false}) =>
@@ -789,12 +811,15 @@ function page() {
   navigator.serviceWorker.addEventListener('message', ({data}) => {
     if (data?.type === 'runtime-missing' && typeof data.path === 'string') missing.add(data.path);
   });
+  const calm = () => navigator.serviceWorker.controller?.postMessage({type: 'runtime-calm'});
+  addEventListener('pagehide', calm);
   const handlers = commands({
     base, version, runtime: runtimeName, caches, storage: navigator.storage, fetcher: (...a) => fetch(...a),
     activated: () => navigator.userActivation ? navigator.userActivation.isActive : false,
     emit: (event) => { for (const port of ports) port.postMessage(event); },
     missing: () => missing.list(),
     online: () => navigator.onLine,
+    calm,
     settle: () => new Promise((resolve) => setTimeout(resolve, 500)),
     importRuntime: async () => {
       if (await ready) await controlled(navigator.serviceWorker);

@@ -43,6 +43,11 @@ every notice and licence row among them (rule 8).
   about 6.7 MB, in v0.2.0-rc.2. Then it keeps the manifest. If one cannot
   be kept, it keeps nothing more of the version, and tries again at the
   next file. So no kept binary is in the browser without its notices.
+- On a first visit the notices wait until nothing starts or runs, so that
+  they do not slow the first build. Until then the worker holds the
+  start's files in memory and keeps nothing. The frame sends
+  `{type: 'runtime-calm'}` when no command has run for 3 seconds, and when
+  the page goes. The worker waits 3 minutes at most.
 - The manifest goes into the cache last, after every notice and licence
   file, here and in a save. So a cache that holds the manifest holds them
   all. Before it keeps each file, the worker checks that the cache it puts
@@ -293,8 +298,14 @@ general message for a code it does not know.
 
 ```sh
 node --test 'offline/*.test.mjs'
-CHROMIUM=$(command -v google-chrome) node offline/check.cjs OUT/site v0.2.0-rc.1
+CHROMIUM=$(command -v google-chrome) node offline/check.cjs OUT/site VERSION
+CHROMIUM=$(command -v google-chrome) node offline/late.cjs OUT/site VERSION
 ```
+
+`late.cjs` holds back a disk file during the first GCC build: for good, for
+40 seconds, until the learner stops the build, or with a 404. The page must
+hear of the network, never get a compiler error for it, and build again
+when the network is back. v0.2.0-rc.1 and rc.2 fail it.
 
 `check.cjs` needs a `make.py` output and Playwright from `tools/capture`
 (`npm ci` there). In order, it:

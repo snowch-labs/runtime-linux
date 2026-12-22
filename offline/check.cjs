@@ -112,7 +112,8 @@ async function settled(page) {
     const reply = (await page.evaluate(talk, [["usage", {}]])).usage;
     if (!reply.ok) throw Error(JSON.stringify(reply));
     const usage = reply.result;
-    if (usage.kept.files === last) return usage;
+    // A first visit keeps nothing until the frame has been calm for a while.
+    if (usage.kept.files && usage.kept.files === last) return usage;
     last = usage.kept.files;
     await page.waitForTimeout(1000);
   }
