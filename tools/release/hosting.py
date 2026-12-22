@@ -116,6 +116,7 @@ def order(v):
 
 # Reasons a status row gets when release/reasons.json has none for it.
 RETIRED = 'A newer version replaces this one.'
+WAITING = 'Published, but not hosted yet.'
 SUSPENDED = 'Suspended while a problem is checked.'
 EMERGENCY = 'Suspended by an emergency removal. A reviewed record of the reason follows.'
 
@@ -124,6 +125,15 @@ def unrecorded(live):
     """Versions that the live site shows as suspended by an emergency removal, not recorded yet."""
     return {v for v, s in ((live or {}).get('versions') or {}).items()
             if s.get('state') == 'suspended' and not s.get('recorded')}
+
+
+def waiting(v, hosted, live):
+    """Whether a published version is still to be hosted: newer than every hosted one, and never on the site.
+
+    Never on the site: status.json has no row for it, or one that says pending.
+    """
+    row = ((live or {}).get('versions') or {}).get(v)
+    return (row is None or row.get('pending') is True) and all(order(v) > order(h) for h in hosted)
 
 
 def now():
@@ -151,6 +161,10 @@ def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reason
     row with no recorded reason is superseded: replaced by a newer version,
     so a saved copy offers the update and does not warn.
 
+    A version that is published and not hosted yet has pending: true. Its
+    state is still retired, because the contract and the frames that are
+    already released know only hosted, retired and suspended.
+
     A version is suspended when release/suspended.json lists it, when this is a
     removal-only deploy for it, or when the live site shows an emergency
     suspension the repository has not recorded yet. Only a reviewed pull
@@ -169,6 +183,8 @@ def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reason
             row = {'state': 'hosted', 'inventory_sha256': versions[v]}
         else:
             row = {'state': 'retired', 'superseded': recorded is None, 'reason': RETIRED}
+            if recorded is None and waiting(v, hosted, live):
+                row = {'state': 'retired', 'superseded': False, 'pending': True, 'reason': WAITING}
         if recorded and row['state'] != 'hosted':
             row.update(recorded)
         if v in withdrawn:
@@ -182,7 +198,7 @@ def index_page(status):
     rows = ''.join(
         f'<li><a href="{html.escape(v)}/index.html">{html.escape(v)}</a>: notices, licences and source</li>'
         for v, s in status['versions'].items() if s['state'] == 'hosted')
-    other = ''.join(f'<li>{html.escape(v)}: {html.escape(s["state"])}'
+    other = ''.join(f'<li>{html.escape(v)}: {"not hosted yet" if s.get("pending") else html.escape(s["state"])}'
                     f'{". " + html.escape(s["notice"]) if s.get("notice") else ""}</li>'
                     for v, s in status['versions'].items() if s['state'] != 'hosted')
     repo = SITE['repository']

@@ -115,6 +115,10 @@ tree in `testdata/tree-names.txt`.
   `release/consumers.json`. `plan` does the same before a deploy retires a
   version. It stops if a consumer still pins the version, or if a site
   cannot be read. A suspension never waits for this.
+  A version that is published but not in `hosted.json` yet has
+  `pending: true` in `status.json`, and the site says that it is not
+  hosted yet. Its state is still `retired`, because released frames know
+  only hosted, retired and suspended.
 - `watch.py` acts on the hosting check: `gate` and `report`.
 
 Release notes live in `release/notes/`. Placeholders such as

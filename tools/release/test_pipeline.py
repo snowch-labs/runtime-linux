@@ -838,6 +838,28 @@ class Decide(unittest.TestCase):
                                       'reason': hosting.SUSPENDED,
                                       'notice': 'Withdrawn for a rights reason.'})
 
+    def test_a_version_that_is_not_hosted_yet(self):
+        def row(v, hosted, published, live=None, **more):
+            return hosting.decide(hosted, [], {}, {p: '1' * 64 for p in published}, live, **more)[1]['versions'][v]
+        waiting = {'state': 'retired', 'superseded': False, 'pending': True, 'reason': hosting.WAITING}
+        old = {'state': 'retired', 'superseded': True, 'reason': hosting.RETIRED}
+        def site(v, r):
+            return {'versions': {v: r}}
+        V1, V2, V3 = self.V1, self.V2, self.V3
+        # The first release, and a newer one beside a hosted one. The next deploy says the same.
+        self.assertEqual(row(V1, [], [V1]), waiting)
+        self.assertEqual(row(V2, [V1], [V1, V2]), waiting)
+        self.assertEqual(row(V2, [V1], [V1, V2], site(V2, waiting)), waiting)
+        self.assertEqual(row(V2, [V2], [V1, V2], site(V2, waiting))['state'], 'hosted')
+        # Passed over: a newer one is hosted.
+        self.assertEqual(row(V2, [V3], [V2, V3], site(V2, waiting)), old)
+        # It was on the site before, also when no newer one is hosted.
+        for before in ({'state': 'hosted'}, old, {'state': 'suspended', 'recorded': True}):
+            self.assertEqual(row(V2, [V1], [V1, V2], site(V2, before)), old)
+        # A recorded reason goes first.
+        self.assertEqual(row(V1, [], [V1], reasons={V1: {'reason': 'It has a fault.'}}),
+                         {'state': 'retired', 'superseded': False, 'reason': 'It has a fault.'})
+
     def test_removal_only_suspension_and_its_record(self):
         versions = {self.V1: '1' * 64}
         served, status = hosting.decide([self.V1], [], {}, versions, suspend=[self.V1])
@@ -969,7 +991,9 @@ class Decide(unittest.TestCase):
         page = hosting.index_page(status)
         self.assertIn('href="v0.2.0-rc.1/index.html"', page)
         self.assertIn('Use trusted code only', page)
-        self.assertIn('v0.2.0-rc.2: retired', page)
+        self.assertIn('v0.2.0-rc.2: not hosted yet<', page)
+        _, status = hosting.decide([self.V2], [], {}, {self.V1: '1' * 64, self.V2: '2' * 64})
+        self.assertIn('v0.2.0-rc.1: retired<', hosting.index_page(status))
 
 
 class Pages(http.server.BaseHTTPRequestHandler):
