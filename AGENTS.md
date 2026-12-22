@@ -224,9 +224,9 @@ the contract's table, and every action is pinned by commit.
   (`tools/release/README.md`, "Take a version down").
 - [Hosting check](.github/workflows/weekly.yml) runs weekly, and hourly
   while its issue is open. A definite failure of a hosted version, or 24
-  hours of transient failures, starts a removal-only deploy. The issue
-  stays open until every suspension on the site is recorded.
-  `watch.py` opens, updates and closes the issue.
+  hours of transient failures, starts a removal-only deploy. A second
+  issue stays open until every suspension on the site is recorded.
+  `watch.py` opens, updates and closes both.
 
 Record a removal-only suspension in `suspended.json` by pull request.
 Only that pull request, or one that clears it, changes what a normal

@@ -286,6 +286,11 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
 
     down: what takedowns() found, because live can be old.
 
+    A takedown (suspend) only takes down. It serves what the site serves now, without the
+    versions named. What a pull request changed in hosted.json and no deploy has served yet
+    waits for its own deploy, which asks the consumers and checks every source file.
+    A suspension that a pull request recorded counts at once.
+
     A version that the live site hosts and this deploy retires must not be
     pinned by a known consumer. A suspension, planned or urgent, never waits
     for that.
@@ -301,8 +306,15 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
         digests = [a['digest'] for a in r['assets'] if a['name'] == 'inventory.json']
         require(len(digests) == 1 and digests[0].startswith('sha256:'), f'{v} has no inventory.json')
         versions[v] = digests[0].removeprefix('sha256:')
-    served, status = decide(hosted, suspended, withdrawn, versions, live, set(suspend) | (set(down) & (set(hosted) | hosted_now(live))), reasons)
     before = hosted_now(live)
+    out = set(suspend) | (set(down) & (set(hosted) | before))
+    serve = sorted(before - set(withdrawn), key=order) if suspend and live else hosted
+    served, status = decide(serve, suspended, withdrawn, versions, live, out, reasons)
+    if suspend:
+        # Cleared by a pull request, and its deploy is still to come: suspended until then.
+        for v, row in ((live or {}).get('versions') or {}).items():
+            if row.get('state') == 'suspended' and v in versions and status['versions'][v]['state'] != 'suspended':
+                status['versions'][v] = row
     retiring = sorted(v for v in before if status['versions'].get(v, {}).get('state') == 'retired')
     if not suspend:
         consumers = pipeline.release_state.consumers((root/'release'/'consumers.json').read_bytes())
@@ -310,7 +322,7 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
     same = {v for v in served if (live or {}).get('versions', {}).get(v) == status['versions'][v]}
     removal_only = bool(suspend) or (set(served) <= before and set(served) == same)
     return dict(served=served, removed=sorted(before - set(served)), status=status, removal_only=removal_only,
-                changed=status != live)
+                changed=status != live, wanted=sorted(set(hosted) - set(suspended), key=order))
 
 
 def current(env, read):
@@ -343,15 +355,18 @@ def main_state(read):
     return set(state.hosted(file('hosted.json'))) - set(state.suspended(file('suspended.json')))
 
 
-def takedown_fits(p, wanted, out):
-    """Refuse a takedown whose other versions are no longer the ones that main wants.
+def takedown_fits(p, wanted, live, out):
+    """Refuse a takedown when main or the site changed since it was planned.
 
-    main may move while a takedown runs. If a pull request suspended or hosted another version
-    meanwhile, this site would undo that. wanted: from main_state(). out: what is taken down.
+    A deploy replaces the whole site. If a pull request suspended or hosted another version
+    meanwhile, or another deploy ended, this one would undo that.
+    wanted: from main_state(). live: the live status.json now. out: what is taken down.
     """
-    differ = sorted(set(p['served']) ^ (wanted - out), key=order)
-    require(not differ, 'main changed since this takedown was planned: ' + ', '.join(differ) + '. Nothing was deployed. '
-            'Start a new run to take the version down.')
+    main = (set(p['wanted']) ^ wanted) - out
+    site = (set(p['served']) | set(p['removed'])) ^ hosted_now(live) if live else set()
+    for where, differ in (('main', main), ('The site', site - out)):
+        require(not differ, where + ' changed since this takedown was planned: ' + ', '.join(sorted(differ, key=order))
+                + '. Nothing was deployed. Start a new run to take the version down.')
 
 
 def assets_of(read, v):
@@ -444,7 +459,7 @@ def look(env, read, p, live=live_status):
     still_right(p, seen, down)
     if env['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
         named = {v for v, s in p['status']['versions'].items() if s['state'] == 'suspended' and not s['recorded']}
-        takedown_fits(p, main_state(read), named | unrecorded(seen) | down)
+        takedown_fits(p, main_state(read), seen, named | unrecorded(seen) | down)
 
 
 def site(env, read, out, p, live=live_status):
@@ -509,7 +524,7 @@ def weekly(read, out, live=None, look=check):
     live is the parsed live status.json. A version counts as hosted only when
     hosted.json lists it, suspended.json does not, and the live site serves
     it. Writes out/verdict.json: per version, definite and transient failures,
-    and whether the site shows a suspension that is not recorded.
+    and whether the site shows a suspension that is not recorded (None: the site did not say).
     """
     hosted, suspended, _, _ = read_state()
     live_versions = (live or {}).get('versions', {})
@@ -549,7 +564,7 @@ def weekly(read, out, live=None, look=check):
                         # Wrong bytes, 404 and 410 are definite (contract section 6).
                         kind = 'definite' if status in (200, 404, 410) else 'transient'
                         failures[kind].append(f'{url}: status {status}')
-        verdict[v] = dict(hosted=serving, unrecorded=v in unrecorded(live), **failures)
+        verdict[v] = dict(hosted=serving, unrecorded=None if live is None else v in unrecorded(live), **failures)
     Path(out).mkdir(parents=True, exist_ok=True)
     (Path(out)/'verdict.json').write_bytes(common.dumps(verdict))
     return verdict
