@@ -1,0 +1,6 @@
+{
+  "consumers": [
+    {"name": "C Foundry", "repository": "snowch-labs/c-foundry", "site": "https://snowch-labs.github.io/c-foundry/"},
+    {"name": "Shared demo", "repository": "snowch-labs/course-and-lab-shared", "site": "https://snowch-labs.github.io/course-and-lab-shared/"}
+  ]
+}

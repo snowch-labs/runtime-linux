@@ -50,9 +50,15 @@ every notice and licence row among them (rule 8).
   while the worker lived (Remove while Linux runs, or another page), it
   keeps the notices and the manifest again first.
 - `frame.html` and `frame.mjs` load before the worker controls the frame.
-  It keeps them from the browser's HTTP cache only
-  (`cache: 'only-if-cached'`), never from the network.
-- Those notices are the only files it fetches that a start did not. It
+  It keeps them from the browser's HTTP cache, and asks the network again
+  for one that the browser does not hand over. So the next start works
+  offline after one visit.
+- A page that is only looked at starts no keeping, also when the worker
+  controls it, as after a reload: a course may open the frame just to ask
+  what is kept, and the notices are about 7 MB. With the notices there, a
+  frame file that is missing is kept as any other.
+- Those notices, and `frame.html` and `frame.mjs` (39 kB together), are
+  the only files it fetches that a start did not. It
   installs without fetching anything. The full save stays the learner's
   choice.
 - A quota error or a changed file drops that copy only.
@@ -62,12 +68,44 @@ every notice and licence row among them (rule 8).
   removing a version's files does not turn keeping back on. With keeping
   off, the worker makes no cache.
 - When a file cannot be fetched because the network failed, the worker
-  tells the frame which file. If Linux then stops, the frame says in plain
-  words that a file is not on this device, and sends a `crash` event.
+  tells the frame which file. If Linux stops within 30 seconds of that,
+  the frame says in plain words that a file is not on this device, and
+  sends a `crash` event. An older report does not count: the file may have
+  come on a later try.
 - Kept files are never called saved. `saved` stays `none` until the
   learner asks for a save.
 - The frame waits up to 4 seconds for its worker to control it before it
   imports the runtime, so that a first visit's own requests are kept.
+
+## Time limits and retries
+
+A browser puts no time limit on a download and does not try an import
+again. So:
+
+| What | No byte for | Then |
+| --- | --- | --- |
+| The start modules, before the import (`loadRuntime`) | 15 s ends a try | up to 6 tries |
+| A file of a save, and the manifest | 15 s ends a try | up to 6 tries; 2 for the manifest when nothing is being saved |
+| A script or a notice that the worker fetches | 15 s ends a try | up to 4 tries |
+| `status.json` at a start | 4 s in all | Linux starts. The frame goes on asking for up to a minute, and stops Linux if this version was withdrawn for a rights reason |
+| The worker's registration | 10 s in all, 3 tries | Linux starts without it, and nothing is kept on this visit |
+
+- A file that keeps moving is never cut off, however slow it is. Only
+  bytes past the furthest point so far count as moving.
+- A 408, 429, 500, 502, 503, 504, a broken connection and a stall are
+  tried again. Any other answer is final.
+- The frame gives up on a file after 60 seconds without a new byte,
+  checked at the end of a try, or after the second try when the device
+  says it is offline.
+- A start whose modules do not come fails with the code `network`, or
+  `offline-missing` when the device says it is offline.
+- Another try goes past the browser's HTTP cache. Chrome makes a second
+  request wait for a stalled first one there.
+- The worker passes the loader's own requests on once. The loader has its
+  own limits.
+- `frame.html` and `frame.mjs` load before any of this runs. If one of them
+  fails on a first visit, no ready message comes. The course page sees that,
+  and can load the frame again. A kept copy comes from the worker.
 
 ## Sets
 
@@ -128,9 +166,13 @@ offline when the fast restore fails.
   cache. `save({resume: true})` carries it on later without a new user
   action, for example after the tab was closed. Without the mark it is
   refused.
+- The mark is there from the start of a save. So a save that was cut off
+  before every notice was kept, and so before the manifest was, counts as
+  `partial` and can be resumed too.
 - It stops at the first quota error and returns `code: 'quota'`.
 - It first reads `../status.json` from the network, and refuses unless
-  this version is hosted and not withdrawn. So a repair or an update never
+  this version is hosted and not withdrawn. With no answer it refuses with
+  the code `network`. So a repair or an update never
   fetches a retired or suspended version.
 - It asks for persistent storage, and goes on whatever the answer.
 - It stores every file the manifest lists in one cache for the version
@@ -142,8 +184,8 @@ offline when the fast restore fails.
   `x-runtime-save` header, which the worker leaves to the network. Its
   decoded bytes must have the listed size and SHA-256. Content-Length is
   never used.
-- It retries a 503 or a network error, up to 6 tries, and waits at least
-  5 seconds on a 429, longer if `Retry-After` says so.
+- It retries as "Time limits and retries" says, and waits at least
+  5 seconds on a 429, longer, up to a minute, if `Retry-After` says so.
 - A file already saved is kept if it still verifies, so a repair fetches
   only missing or damaged files.
 - No source file is saved. A page cannot read release files.
@@ -161,7 +203,21 @@ first reads `status.json`:
   offer, for the course to show;
 - retired because a newer version replaced it: it starts, and returns the
   update offer;
-- unreadable, as when offline: it starts.
+- unreadable, as when offline, or no answer in 4 seconds: it starts.
+
+A start needs no storage. When the browser blocks it for this page, or
+offers no service worker, Linux starts from the network and nothing is
+kept. `hello` then says `storage: 'blocked'` and `start` says
+`keeping: 'blocked'`, so that the course can tell the learner. What needs
+storage (`save`, `remove`, `keep`, `estimate`) fails with
+`storage-blocked` and a sentence for the learner.
+
+A Wi-Fi network may answer with its sign-in page, with status 200, and the
+browser may keep that page for ten minutes as if it were the file. A web
+page in place of another kind of file is therefore asked for once more,
+past the browser's cache, and then counts as a failure. If the import of
+the start modules fails all the same, all six are fetched once more in the
+same way.
 
 These checks only decide what the project's own page starts. They never
 delete or change saved files. Removal is only on the learner's request.
@@ -210,19 +266,20 @@ gets `{id, ok: true, result}`, or `{id, ok: false, code, error}`, and a
 save sends `{id, progress: [done, total]}` as it goes. Events have no
 `id`: `{event: 'crash', code, error, detail}` when Linux stops by itself
 after a start. `code` is `offline-missing` when a file was not on the
-device and the network failed (`detail.missing` names it), else `crash`.
+device and the network failed (`detail.missing` names it), `withdrawn`
+when a late `status.json` says so, else `crash`.
 A waiting `run` ends with the same code and message.
 
 | Command | Result |
 | --- | --- |
-| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true` |
+| `hello` | runtime, version, address; `saved`: `none` until the learner asks for a save, then `partial` or `complete`; `kept`: files and bytes the cache holds; `keep`: whether keeping is on; `tinycc`: the TinyCC `command` and `libraries`, usable when `start` returns `restored: true`; `storage`: `blocked` when this browser lets the page keep nothing, else `ok` |
 | `status` | this version's row of `status.json`, or `reachable: false`; `memory`: the guest's memory and the emulator's WebAssembly memory in bytes while Linux runs, else `null` |
 | `usage` | `kept` and `total` (files and bytes) for this version, `saved`, `keep`, and `others`: every other runtime version's cache on this site, with what it holds |
 | `save` | counts of reused, fetched and replaced files, `complete`, errors, `code: 'quota'` when the device was full, `resumed`. Args: `{resume: true}` |
 | `verify` | every kept or saved file read back and checked |
 | `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. It does not stop a running Linux: with keeping on, the files the guest reads next are kept again at once, after the notices and the manifest. Stop Linux first, or turn keeping off, to keep nothing more. |
 | `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
-| `start` | `restored`, `saved`, `kept`, what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
+| `start` | `restored`, `saved`, `kept`, `keeping` (`on`, `off` when the learner turned it off, or `blocked` when the browser keeps nothing on this visit), what `status.json` said, and `fallback` when a restore failed and Linux booted normally |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err` |
 | `stop` | stops the runtime |
 | `estimate` | storage usage, quota and whether it is persistent |

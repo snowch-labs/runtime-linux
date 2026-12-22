@@ -87,38 +87,136 @@ export function judge(entry) {
   return warning;
 }
 
-// Read status.json from the network, never a cache. Null when unreachable.
-export async function readStatus(base, version, fetcher = fetch) {
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// How long a download may go without a byte before it is tried again, and
+// how long it may go without one in all, over its tries. A file that keeps
+// moving is never cut off, however slow it is.
+export const STALL_MS = 15000, QUIET_MS = 60000;
+// The answers worth another try: the server may be busy or being changed.
+const AGAIN = [408, 429, 500, 502, 503, 504];
+
+const isOffline = () => globalThis.navigator?.onLine === false;
+
+// One try at a file: its answer and all its bytes. Fails after stallMs
+// without a byte, before the answer or half way through the body.
+async function attempt(url, init, fetcher, stallMs, moved) {
+  const controller = new AbortController();
+  let timer, stop;
+  const stalled = new Promise((_, reject) => { stop = reject; });
+  stalled.catch(() => {});
+  const alive = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      stop(Object.assign(Error('no data for ' + stallMs / 1000 + ' seconds'), {stalled: true}));
+      controller.abort();
+    }, stallMs);
+  };
+  alive();
   try {
-    const response = await fetcher(new URL(STATUS, base).href, {cache: 'no-store', headers: {[SAVE_HEADER]: '1'}});
-    if (!response.ok) return {reachable: true, http: response.status, entry: null};
-    const all = await response.json();
-    return {reachable: true, entry: all?.versions?.[version] ?? null};
-  } catch {
-    return {reachable: false, entry: null};
+    const response = await Promise.race([fetcher(url, {...init, signal: controller.signal}), stalled]);
+    if (!response.ok) {
+      response.body?.cancel().catch(() => {});
+      return {response};
+    }
+    const parts = [];
+    let size = 0;
+    const reader = response.body?.getReader();
+    while (reader) {
+      alive();
+      const {value, done} = await Promise.race([reader.read(), stalled]);
+      if (done) break;
+      parts.push(value);
+      size += value.length;
+      moved(size);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const part of parts) {
+      bytes.set(part, at);
+      at += part.length;
+    }
+    return {response, buffer: bytes.buffer};
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// A web page in place of another kind of file, as the sign-in page of a Wi-Fi
+// network sends with status 200. The browser may keep it for ten minutes as
+// if it were the file. As in sw.js.
+export const wrongFile = (url, response) => !/(?:\/|\.html)$/.test(String(url).replace(/[?#].*/s, '')) &&
+  /^text\/html\b/i.test(response.headers.get('content-type') ?? '');
 
-// Fetch one file for the saved copy, from the network. Retries a 503 and
-// network errors, and backs off on a 429, as Pages answered in the tests.
-export async function fetchFile(url, {fetcher = fetch, sleep = wait, tries = 6, onRetry} = {}) {
-  for (let attempt = 1; ; attempt++) {
-    let response, error;
+// Fetch one file and read all of it. Tries again when the server is busy,
+// the connection breaks or nothing arrives for stallMs, and backs off on a
+// 429. Gives up after `tries`, after quietMs without a byte, or after a
+// second try while the device says it is offline. A web page in place of the
+// file gets one more try, past the browser's HTTP cache. Resolves to
+// {response, buffer}. The failure says what the last try met: status,
+// stalled, or neither when the network could not be reached.
+export async function download(url, {fetcher = fetch, init = {}, sleep = wait, tries = 6, stallMs = STALL_MS,
+  quietMs = QUIET_MS, onRetry, now = Date.now, offline = isOffline} = {}) {
+  // Only bytes past the furthest point so far count as moving, so a file that
+  // is cut off at the same place each time does not go on for ever.
+  let last = now(), furthest = 0, wrong = 0;
+  for (let n = 1; ; n++) {
+    let got, error;
     try {
-      response = await fetcher(url, {cache: 'no-store', redirect: 'error', headers: {[SAVE_HEADER]: '1'}});
+      // Another try goes past the browser's HTTP cache: Chrome makes it wait
+      // for a stalled one there, and a cache may hold a cut-off file.
+      got = await attempt(url, n > 1 && !init.cache ? {...init, cache: 'reload'} : init, fetcher, stallMs,
+        (size) => { if (size > furthest) { furthest = size; last = now(); } });
     } catch (e) {
       error = e;
     }
-    if (response?.ok) return response;
-    const status = response?.status;
-    if (attempt >= tries || (response && status !== 503 && status !== 429)) {
-      throw Error(url + ' ' + (status ?? String(error?.message || error)));
+    if (got?.buffer) {
+      if (!wrongFile(url, got.response)) return got;
+      wrong++;
+      error = Error('another file came in its place');
+      got = null;
+    }
+    const status = got?.response.status;
+    if (n >= tries || wrong > 1 || now() - last >= quietMs || (status && !AGAIN.includes(status)) || (n > 1 && offline())) {
+      throw Object.assign(Error(url + ' ' + (status ?? String(error?.message || error))),
+        {status, stalled: error?.stalled === true, url});
     }
     onRetry?.(status ?? 'network');
-    const after = Number(response?.headers.get('retry-after'));
-    await sleep(status === 429 ? Math.max(after > 0 ? after * 1000 : 0, 5000 * attempt) : 500 * attempt);
+    const after = Number(got?.response.headers.get('retry-after'));
+    await sleep(status === 429 ? Math.min(Math.max(after > 0 ? after * 1000 : 0, 5000 * n), quietMs) :
+      Math.min(500 * 2 ** (n - 1), 8000));
+  }
+}
+
+// Fetch one file for the saved copy, from the network and not through the
+// worker's cache.
+export const fetchFile = (url, options = {}) =>
+  download(url, {...options, init: {cache: 'no-store', redirect: 'error', headers: {[SAVE_HEADER]: '1'}}});
+
+// Read status.json from the network, never a cache. It counts as
+// unreachable when it cannot be read, or has not answered in full after
+// limitMs: it must not hold up a start for ever.
+export async function readStatus(base, version, fetcher = fetch, limitMs = STALL_MS) {
+  const controller = new AbortController();
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => { resolve({reachable: false, late: true, entry: null}); controller.abort(); }, limitMs);
+  });
+  const read = async () => {
+    try {
+      const response = await fetcher(new URL(STATUS, base).href, {cache: 'no-store', headers: {[SAVE_HEADER]: '1'},
+        signal: controller.signal});
+      if (!response.ok) return {reachable: true, http: response.status, entry: null};
+      const all = await response.json();
+      return {reachable: true, entry: all?.versions?.[version] ?? null};
+    } catch {
+      return {reachable: false, entry: null};
+    }
+  };
+  try {
+    return await Promise.race([read(), late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -141,8 +239,7 @@ export async function save({base, manifestBytes, manifest, cache, fetcher = fetc
       if (await matches(entry, await old.arrayBuffer())) return void stats.reused++;
       stats.replaced++;
     }
-    const response = await fetchFile(url, {fetcher, sleep, onRetry: () => stats.retries++});
-    const buffer = await response.arrayBuffer();
+    const {response, buffer} = await fetchFile(url, {fetcher, sleep, onRetry: () => stats.retries++});
     if (!await matches(entry, buffer)) throw Error('Checksum mismatch ' + entry.path);
     await cache.put(url, new Response(buffer, {headers: {
       'content-type': response.headers.get('content-type') || 'application/octet-stream',
@@ -283,6 +380,9 @@ export function crashed(error, missing = [], online = true, where = () => null) 
   return {code: 'crash', detail: {cause}, error: 'Linux stopped unexpectedly (' + cause + '). Start Linux again.'};
 }
 
+// How long a start with kept or saved files waits for status.json.
+export const STATUS_MS = 4000;
+
 class Refused extends Error {
   constructor(code, message, detail) {
     super(message);
@@ -291,8 +391,12 @@ class Refused extends Error {
   }
 }
 
+const BLOCKED = 'This browser does not let this page keep files. Linux works, but it needs the network each time. ' +
+  'To save it, allow site data for this site, or leave the private window, then reload the page.';
+
 // The frame's commands. env: {base, version, runtime, caches, fetcher,
-// activated, importRuntime, storage, emit, missing, online, settle}.
+// activated, importRuntime, worker, storage, emit, missing, online, settle}.
+// worker() says whether the worker that keeps files is there.
 // activated() says whether the learner just acted. emit(event) sends an
 // event to every connected port. missing() lists the files the worker could
 // not get. settle() waits for late worker messages.
@@ -301,9 +405,18 @@ export function commands(env) {
   const name = cacheName(base);
   const open = () => env.caches.open(name);
   let running = null, queue = Promise.resolve();
-  const exists = async (cache = name) => (await env.caches.keys()).includes(cache);
+  // Linux needs no storage. A browser may have none for this page, or block
+  // it, as with cookies off or in some private windows. Then nothing is kept,
+  // and a start goes on from the network.
+  const names = async () => { try { return await env.caches.keys(); } catch { return null; } };
+  const blocked = async () => await names() === null;
+  async function needStorage() {
+    if (await blocked()) throw new Refused('storage-blocked', BLOCKED);
+  }
+  const exists = async (cache = name) => (await names() ?? []).includes(cache);
   const settings = async () => (await exists(SETTINGS)) ? env.caches.open(SETTINGS) : null;
   async function keeping() {
+    if (await blocked()) return false;
     const hit = await (await settings())?.match(keepKey(base));
     return !hit || (await hit.json().catch(() => ({}))).on !== false;
   }
@@ -314,11 +427,13 @@ export function commands(env) {
     if (!await exists()) return {saved: 'none', kept: {files: 0, bytes: 0}, chosen: null};
     const cache = await open();
     const manifest = await savedManifest(base, version, cache);
-    if (!manifest) return {saved: 'none', kept: {files: 0, bytes: 0}, cache, chosen: null};
-    const kept = await held(base, manifest, cache);
     const consent = await cache.match(consentKey(base));
+    const sets = consent ? (await consent.json().catch(() => ({}))).sets ?? 'all' : null;
+    // A save that was cut off before every notice was here has no manifest
+    // yet. The learner did ask for it, so it can be resumed.
+    if (!manifest) return {saved: consent ? 'partial' : 'none', kept: {files: 0, bytes: 0}, cache, chosen: sets};
+    const kept = await held(base, manifest, cache);
     if (!consent) return {saved: 'none', kept, manifest, cache, chosen: null};
-    const sets = (await consent.json().catch(() => ({}))).sets ?? 'all';
     const want = chosen(manifest, sets);
     const done = (await held(base, {files: want}, cache)).files === want.length;
     return {saved: done ? 'complete' : 'partial', kept, manifest, cache, chosen: sets};
@@ -353,15 +468,23 @@ export function commands(env) {
     reject(new Refused(report.code, report.error, report.detail));
     env.emit?.({event: 'crash', ...report});
   }
-  // The plain-words report for a failure, once the worker's message about a
-  // missing file has had a moment (env.settle) to arrive.
   // This version's manifest from the network, or null.
   async function liveManifest() {
-    const read = await env.fetcher(new URL(MANIFEST, base).href, {cache: 'no-store', headers: {[SAVE_HEADER]: '1'}})
-      .catch(() => null);
-    return read?.ok ? readManifest(await read.arrayBuffer(), version) : null;
+    const read = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher, tries: 2}).catch(() => null);
+    return read ? readManifest(read.buffer, version) : null;
   }
+  // status.json was too slow for the start. Go on asking, and stop Linux if
+  // the answer is that this version was withdrawn for a rights reason.
+  async function lateStatus(current) {
+    const {entry} = await readStatus(base, version, env.fetcher, QUIET_MS);
+    const judged = judge(entry);
+    if (running === current && !judged.start) await crash(new Refused('withdrawn',
+      judged.notice || 'This version was withdrawn.', judged));
+  }
+  // The plain-words report for a failure, once the worker's message about a
+  // missing file has had a moment (env.settle) to arrive.
   async function explain(error) {
+    if (error instanceof Refused) return {code: error.code, error: error.message, detail: error.detail};
     await env.settle?.();
     const {manifest} = await state().catch(() => ({}));
     const where = (path) => manifest ? setOf(manifest, path) : null;
@@ -372,7 +495,8 @@ export function commands(env) {
       const {saved, kept, manifest, cache} = await state();
       const sets = manifest ? Object.fromEntries(Object.entries(await setsHeld(base, manifest, cache))
         .map(([name, set]) => [name, set.saved])) : {};
-      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets};
+      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), tinycc, sets,
+        storage: await blocked() ? 'blocked' : 'ok'};
     },
     async status() {
       const read = await readStatus(base, version, env.fetcher);
@@ -389,7 +513,7 @@ export function commands(env) {
       const total = manifest ? totals(manifest) : null;
       const sets = manifest ? await setsHeld(base, manifest, cache) : null;
       const others = [];
-      for (const cache of await env.caches.keys()) {
+      for (const cache of await names() ?? []) {
         if (!cache.startsWith('runtime ') || cache === name || cache === SETTINGS) continue;
         const folder = cache.slice('runtime '.length);
         const v = new URL(folder).pathname.split('/').at(-2);
@@ -405,16 +529,18 @@ export function commands(env) {
     // add-ons to save with core; every file when left out. resume: true
     // carries on a save the learner asked for earlier, without a new request.
     async save({sets: names, resume = false} = {}, progress, user = false) {
+      await needStorage();
       const asked = user || env.activated();
       const before = await state();
       if (!asked && !(resume && names === undefined && before.saved !== 'none')) throw new Refused('needs-user-action',
         'Saving needs the learner to ask for it: call save from a click, or use the button in the frame.');
       const status = await readStatus(base, version, env.fetcher);
+      if (!status.reachable) throw new Refused('network', 'Nothing was saved: the network did not answer. ' +
+        'Check your connection, then try again.', status);
       if (status.entry?.state !== 'hosted' || status.entry.withdrawn)
         throw new Refused('not-hosted', 'This version is not hosted, so it cannot be saved or repaired.', status);
       const persisted = await env.storage?.persist?.().catch(() => false) ?? false;
-      const response = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher});
-      const manifestBytes = await response.arrayBuffer();
+      const {buffer: manifestBytes} = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher});
       const manifest = readManifest(manifestBytes, version);
       const sets = asked ? merge(before.chosen, names, manifest) : before.chosen;
       const cache = await open();
@@ -426,7 +552,7 @@ export function commands(env) {
     // Check every file of the saved sets, or, with no save, every kept file.
     async verify() {
       const {saved, manifest, cache, chosen: sets} = await state();
-      if (!manifest) return {saved: 'none'};
+      if (!manifest) return {saved};
       const have = new Set((await cache.keys()).map((r) => r.url));
       const files = sets ? chosen(manifest, sets) : manifest.files.filter((f) => have.has(new URL(f.path, base).href));
       return {saved, ...await verify(base, {files}, cache)};
@@ -435,6 +561,7 @@ export function commands(env) {
     // learner's request. The keep setting stays as it is.
     async remove({version: v} = {}) {
       if (!env.activated()) throw new Refused('needs-user-action', 'Removing saved files needs the learner to ask for it.');
+      await needStorage();
       const target = v === undefined || v === version ? name : other(v).cache;
       return {removed: await env.caches.delete(target)};
     },
@@ -444,6 +571,7 @@ export function commands(env) {
       if (typeof on !== 'boolean') throw new Refused('bad-request', 'keep needs on: true or false.');
       if (!env.activated()) throw new Refused('needs-user-action',
         'Changing the keep setting needs the learner to ask for it: call keep from a click.');
+      await needStorage();
       const cache = await env.caches.open(SETTINGS);
       await cache.put(keepKey(base), new Response(JSON.stringify({on}), {headers: {'content-type': 'application/json'}}));
       return {keep: on};
@@ -456,10 +584,12 @@ export function commands(env) {
     async start() {
       if (running) return {version, restored: running.restored, already: true};
       const {saved, kept, manifest: own, cache} = await state();
-      let judged = null, checked = null;
+      let judged = null, checked = null, late = false;
       if (cache && (await cache.keys()).length) {
-        judged = judge((await readStatus(base, version, env.fetcher)).entry);
+        const read = await readStatus(base, version, env.fetcher, STATUS_MS);
+        judged = judge(read.entry);
         if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
+        late = read.late === true;
         const started = Date.now();
         // A cache without its manifest is checked against the site's.
         const manifest = own ?? await liveManifest();
@@ -492,7 +622,11 @@ export function commands(env) {
       ended.catch(() => {});
       running = {vm, guest, restored, owner, ended, reject};
       admitted = true;
-      return {version, restored, saved, kept, status: judged, checked, fallback: failure};
+      if (late) lateStatus(running);
+      // Whether the files of this visit are kept: `blocked` when the browser
+      // has no storage or no worker for this page, `off` when the learner said so.
+      const files = await blocked() || await env.worker?.() === false ? 'blocked' : await keeping() ? 'on' : 'off';
+      return {version, restored, saved, kept, keeping: files, status: judged, checked, fallback: failure};
     },
     // Run a shell script in the guest. One at a time. A crash ends it.
     run({script, input = ''}) {
@@ -518,7 +652,9 @@ export function commands(env) {
       return {stopped: true};
     },
     async estimate() {
-      const {usage, quota} = await env.storage.estimate();
+      const {usage, quota} = await (async () => env.storage.estimate())().catch(() => {
+        throw new Refused('storage-blocked', BLOCKED);
+      });
       return {usage, quota, persisted: await env.storage.persisted?.().catch(() => null) ?? null};
     },
   };
@@ -541,6 +677,59 @@ export function serve(port, handlers) {
   };
 }
 
+// Register the worker, but let a start go on without it: a worker file that
+// fails or never arrives must not stop Linux. The next visit keeps.
+export async function workerReady(container, {sleep = wait, ms = 10000, tries = 3} = {}) {
+  const register = async () => {
+    for (let n = 1; ; n++) {
+      try {
+        await container.register('sw.js', {scope: './'});
+        await container.ready;
+        return true;
+      } catch (error) {
+        // A browser that does not allow a worker says so each time.
+        if (n >= tries || error?.name === 'SecurityError') return false;
+        await sleep(500 * n);
+      }
+    }
+  };
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, ms, false); });
+  return Promise.race([register(), late]).finally(() => clearTimeout(timer));
+}
+
+// Fetch every start module with time limits and retries, then import the
+// first. A browser gives an import neither, and a module that failed once
+// may fail again until the page is reloaded. The import takes the bytes from
+// the worker's cache or the browser's, so each file must be the right kind
+// first. If the import fails all the same, every file is fetched again, past
+// the browser's cache, for one more. loadMs is for the import itself.
+export async function loadRuntime(base, {fetcher = fetch, load = (url) => import(url), loadMs = 30000, ...options} = {}) {
+  let timer;
+  const round = async (init) => {
+    await Promise.all(START_MODULES.map((name) => download(new URL(name, base).href, {fetcher, init, ...options})));
+    clearTimeout(timer);
+    return await Promise.race([load(new URL('runtime.mjs', base).href).catch((error) => { throw Object.assign(Error(
+      String(error?.message || error)), {load: true}); }),
+      new Promise((_, reject) => { timer = setTimeout(reject, loadMs, Error('runtime.mjs did not load')); })]);
+  };
+  try {
+    return await round({}).catch((error) => {
+      if (!error.load) throw error;
+      return round({cache: 'reload'});
+    });
+  } catch (error) {
+    const missing = START_MODULES.filter((name) => String(error?.url).endsWith('/' + name));
+    if ((options.offline ?? isOffline)()) throw new Refused('offline-missing', 'Linux could not be loaded. It needs a ' +
+      'file that is not on this device, and the network could not be reached. Connect to the internet, then reload ' +
+      'the page.', {missing, cause: String(error?.message || error)});
+    throw new Refused('network', 'Linux could not be loaded: the network did not deliver one of its files. ' +
+      'Check your connection, then reload the page.', {missing, cause: String(error?.message || error)});
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Wait until the worker controls this page, so that the start's own
 // requests go through it and are kept. On a first visit the worker takes
 // control when it activates. Give up after a few seconds: the start then
@@ -553,34 +742,46 @@ export function controlled(container, ms = 4000) {
   });
 }
 
+// The files the worker reported missing in the last while. A file may come
+// on a later try, so an old report says nothing about a failure now.
+export function missingFiles(now = Date.now, ms = 30000) {
+  const seen = new Map();
+  return {add: (path) => { seen.delete(path); seen.set(path, now()); },
+    list: () => [...seen].filter(([, at]) => now() - at <= ms).map(([path]) => path)};
+}
+
 function page() {
   const base = new URL('./', import.meta.url).href;
   const version = new URL(base).pathname.split('/').at(-2);
   const runtimeName = new URL(base).pathname.split('/').at(-3);
-  const ready = navigator.serviceWorker.register('sw.js', {scope: './'}).then(() => navigator.serviceWorker.ready);
+  // Reading either may throw when the browser blocks storage for this page.
+  const allowed = (read) => { try { return read() ?? null; } catch { return null; } };
+  const container = allowed(() => navigator.serviceWorker);
+  const ready = container ? workerReady(container) : Promise.resolve(false);
   const ports = new Set();
-  const missing = [];
-  navigator.serviceWorker.addEventListener('message', ({data}) => {
-    if (data?.type === 'runtime-missing' && typeof data.path === 'string' && !missing.includes(data.path))
-      missing.push(data.path);
+  const missing = missingFiles();
+  container?.addEventListener('message', ({data}) => {
+    if (data?.type === 'runtime-missing' && typeof data.path === 'string') missing.add(data.path);
   });
   const handlers = commands({
-    base, version, runtime: runtimeName, caches, storage: navigator.storage, fetcher: (...a) => fetch(...a),
+    base, version, runtime: runtimeName,
+    // Without a worker, a kept file would never be used.
+    caches: container && allowed(() => caches), storage: allowed(() => navigator.storage),
+    worker: () => ready, fetcher: (...a) => fetch(...a),
     activated: () => navigator.userActivation ? navigator.userActivation.isActive : false,
     emit: (event) => { for (const port of ports) port.postMessage(event); },
-    missing: () => missing.slice(),
+    missing: () => missing.list(),
     online: () => navigator.onLine,
     settle: () => new Promise((resolve) => setTimeout(resolve, 500)),
     importRuntime: async () => {
-      await ready;
-      await controlled(navigator.serviceWorker);
-      return import(new URL('runtime.mjs', base).href);
+      if (await ready) await controlled(container);
+      return loadRuntime(base);
     },
   });
   const button = document.getElementById('save');
   const state = document.getElementById('state');
   const show = (text) => { state.textContent = text; };
-  handlers.hello().then(({saved}) => show(saved === 'complete' ? 'Saved for offline use.' :
+  handlers.hello().then(({saved, storage}) => show(storage === 'blocked' ? BLOCKED : saved === 'complete' ? 'Saved for offline use.' :
     saved === 'partial' ? 'The saved copy is incomplete. Save again to finish it.' : 'Not saved for offline use.'));
   button.addEventListener('click', async () => {
     button.disabled = true;
@@ -607,4 +808,4 @@ function page() {
   if (parent !== window) parent.postMessage({type: 'runtime-frame-ready', version}, location.origin);
 }
 
-if (globalThis.document && globalThis.navigator?.serviceWorker) page();
+if (globalThis.document) page();

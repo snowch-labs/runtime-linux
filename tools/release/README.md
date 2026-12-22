@@ -109,7 +109,12 @@ tree in `testdata/tree-names.txt`.
   upload. It refuses a runtime tree or a sealed tree that differs from
   the capture report.
 - `hosting.py` builds and checks the Pages site: `plan`, `build`,
-  `check` and the hosting check's `sources`.
+  `check`, `consumers` and the hosting check's `sources`.
+  `consumers VERSION` says whether a version may be retired: it reads
+  `runtime.json` from the site and the `main` of each consumer in
+  `release/consumers.json`. `plan` does the same before a deploy retires a
+  version. It stops if a consumer still pins the version, or if a site
+  cannot be read. A suspension never waits for this.
 - `watch.py` acts on the hosting check: `gate` and `report`.
 
 Release notes live in `release/notes/`. Placeholders such as
