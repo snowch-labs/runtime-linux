@@ -21,6 +21,7 @@
 //   output   stopped after writing OUTPUT_MAX bytes
 //   stop     stopped by `stop`
 //   gone     there is no program
+//   skip     check only: not run, because an earlier set ended with `time`
 // A set is lines `i TEXT` (type TEXT and Enter), `z` (end the input) and `.`.
 // The answer repeats each `i` as `i N`, and `z`, at the place it was typed.
 #define _GNU_SOURCE
@@ -367,9 +368,14 @@ static int start(const char *dir, char *program, int ms) {
 
 static int check(char *program) {
     char *line, *rest = slurp(0, 0);
-    int open = 0, typed = 0;
+    int open = 0, typed = 0, slow = 0;
     while ((line = strsep(&rest, "\n"))) {
         if (!*line) continue;
+        if (slow) {
+            // One loop that never ends is enough: do not wait for it again.
+            if (*line == '.') puts("skip 0 0");
+            continue;
+        }
         if (!open) {
             launch(program, 1);
             follow(1 << 30);
@@ -383,6 +389,7 @@ static int check(char *program) {
             }
             answer(stdout);
             open = 0;
+            slow = p.state == 't';
         } else if (!ended()) {
             base64(stdout, 'o', &out);
             base64(stdout, 'e', &err);

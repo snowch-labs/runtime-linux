@@ -35,7 +35,7 @@ export function cleanLine(text) {
   return line;
 }
 
-const STATES = new Set(['wait', 'run', 'exit', 'time', 'output', 'stop', 'gone']);
+const STATES = new Set(['wait', 'run', 'exit', 'time', 'output', 'stop', 'gone', 'skip']);
 
 // Read console.c's answers. decoder: a TextDecoder kept for one program, so a
 // character split between two answers comes out whole.

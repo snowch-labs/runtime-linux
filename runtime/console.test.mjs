@@ -115,9 +115,9 @@ test('programs that ask, on a real terminal', {skip: !here && 'needs Linux on x8
       ['exit', 0, ['Number: ', 'Got 5.\n']]]);
     const ends = await terminal.check({directory: root, program: './lines', seconds: 2, sets: [{lines: ['a'], end: true}]});
     assert.deepEqual([ends[0].status, ends[0].err, ends[0].turns], [134, 'E', ['> ', 'got a\n> ', 'end\n']]);
-    const [loop, flood] = [await terminal.check({directory: root, program: './loop', seconds: 1, sets: [{lines: ['1']}]}),
+    const [loop, flood] = [await terminal.check({directory: root, program: './loop', seconds: 1, sets: [{lines: ['0']}, {lines: ['1']}, {lines: ['1']}]}),
       await terminal.check({directory: root, program: './flood', seconds: 1, sets: [{lines: ['x']}]})];
-    assert.deepEqual([loop[0].state, flood[0].state], ['time', 'output']);
+    assert.deepEqual([loop.map(r => r.state), flood[0].state], [['exit', 'time', 'skip'], 'output']);
   });
   await t.test('the turns are the same every time', async () => {
     const lines = ['abc', '0', '11', '-1', 'x', '100', '7'];
