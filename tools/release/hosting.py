@@ -12,6 +12,8 @@ Commands:
                       SUSPEND names hosted versions, space separated, for a removal-only deploy
   build PLAN OUT  write the site into OUT/<folder>, after checking every source file
                   of every served version anonymously (not for a removal-only deploy)
+  look PLAN       right before the deploy: refuse when main has moved on, or when the
+                  plan would bring back a version that was taken down
   check PLAN      after a deploy: retry for up to 15 minutes until Pages serves
                   every row with its bytes, and removed versions are gone
   consumers V...  whether these versions may be retired: which consumers in
@@ -20,6 +22,7 @@ Commands:
                   and every Pages row of every hosted version; writes a verdict
 """
 import concurrent.futures
+import datetime
 import gzip
 import hashlib
 import html
@@ -51,6 +54,10 @@ PROBES = ('index.html', 'loader.mjs', 'prepared.gz')
 PIN = 'runtime.json'
 RAW = 'https://raw.githubusercontent.com/'
 PIN_TRIES = 3
+WORKFLOW = 'pages.yml'
+# Pages can serve an old status.json for 10 to 15 minutes. So for this long after
+# a takedown's run ended, GitHub's list of runs says what it took down.
+RECENT = datetime.timedelta(minutes=30)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -113,6 +120,29 @@ SUSPENDED = 'Suspended while a problem is checked.'
 EMERGENCY = 'Suspended by an emergency removal. A reviewed record of the reason follows.'
 
 
+def unrecorded(live):
+    """Versions that the live site shows as suspended by an emergency removal, not recorded yet."""
+    return {v for v, s in ((live or {}).get('versions') or {}).items()
+            if s.get('state') == 'suspended' and not s.get('recorded')}
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def takedowns(read, at=None):
+    """Versions named by a takedown that waits, runs or ended a short time ago, from the names of its runs.
+
+    How such a run ended does not matter: somebody asked for the version to be down.
+    """
+    at = at or now()
+    rows = read(f'actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&branch=main&per_page=100')['workflow_runs']
+    return {word for r in rows if r['event'] == 'workflow_dispatch' and r['head_branch'] == 'main'
+            and (r['status'] != 'completed'
+                 or at - datetime.datetime.fromisoformat(r['updated_at'].replace('Z', '+00:00')) < RECENT)
+            for word in r['display_title'].split() if common.VERSION.fullmatch(word)}
+
+
 def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reasons=None):
     """Return (served, status). versions: published version -> inventory SHA-256.
 
@@ -126,9 +156,7 @@ def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reason
     suspension the repository has not recorded yet. Only a reviewed pull
     request brings a suspended version back.
     """
-    live_versions = (live or {}).get('versions', {})
-    unrecorded = {v for v, s in live_versions.items() if s.get('state') == 'suspended' and not s.get('recorded')}
-    held = set(suspended) | set(suspend) | (unrecorded - set(suspended))
+    held = set(suspended) | set(suspend) | unrecorded(live)
     missing = [v for v in hosted if v not in versions and v not in held]
     require(not missing, 'Not published yet: ' + ', '.join(missing))
     status = {}
@@ -231,8 +259,10 @@ def read_state(root=pipeline.ROOT):
     return hosted, suspended, withdrawn, reasons
 
 
-def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.sleep):
+def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.sleep, down=()):
     """What the next deploy serves. Read only. live is the parsed live status.json, or None.
+
+    down: what takedowns() found, because live can be old.
 
     A version that the live site hosts and this deploy retires must not be
     pinned by a known consumer. A suspension, planned or urgent, never waits
@@ -248,7 +278,7 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
         digests = [a['digest'] for a in r['assets'] if a['name'] == 'inventory.json']
         require(len(digests) == 1 and digests[0].startswith('sha256:'), f'{v} has no inventory.json')
         versions[v] = digests[0].removeprefix('sha256:')
-    served, status = decide(hosted, suspended, withdrawn, versions, live, suspend, reasons)
+    served, status = decide(hosted, suspended, withdrawn, versions, live, set(suspend) | (set(down) & set(hosted)), reasons)
     before = {v for v, s in ((live or {}).get('versions') or {}).items() if s.get('state') == 'hosted'}
     retiring = sorted(v for v in before if status['versions'].get(v, {}).get('state') == 'retired')
     if not suspend:
@@ -258,6 +288,24 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
     removal_only = bool(suspend) or (set(served) <= before and set(served) == same)
     return dict(served=served, removed=sorted(before - set(served)), status=status, removal_only=removal_only,
                 changed=status != live)
+
+
+def current(env, read):
+    """Refuse a deploy of an older main: it does not know what was recorded since.
+
+    A takedown goes on when main moves while it runs. But not when an old one is run again.
+    """
+    if env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and env['GITHUB_RUN_ATTEMPT'] == '1':
+        return
+    require(read('commits/main')['sha'] == env['GITHUB_SHA'], 'main has moved on. Nothing was deployed. The run for the '
+            'new head of main deploys it. To take a version down, start a new run in place of running this one again.')
+
+
+def still_right(p, live, down=()):
+    """Refuse a plan that would bring back a version taken down since the plan was made."""
+    back = sorted(set(p['served']) & (unrecorded(live) | set(down)), key=order)
+    require(not back, 'Taken down since this deploy was planned: ' + ', '.join(back) + '. Nothing was deployed. '
+            'Run the workflow again: the new plan keeps it down.')
 
 
 def assets_of(read, v):
@@ -337,6 +385,25 @@ def build(read, out, p, local=None):
     return total
 
 
+def planned(env, read, suspend=(), live=live_status, root=pipeline.ROOT):
+    """The plan job."""
+    current(env, read)
+    return plan(read, suspend, live(), root, down=takedowns(read))
+
+
+def look(env, read, p, live=live_status):
+    """The last look: at the end of the site job, and again in the deploy job, whose turn can come much later."""
+    current(env, read)
+    still_right(p, live(), takedowns(read))
+
+
+def site(env, read, out, p, live=live_status):
+    """The site job: build, which takes minutes, then look once more as the last thing."""
+    total = build(read, out, p)
+    look(env, read, p, live)
+    return total
+
+
 def expectations(p, inventories):
     """url -> (size, SHA-256) to be served, or None to be gone."""
     base = SITE['origin']
@@ -386,12 +453,13 @@ def check(want, window=WINDOW, wait=ROUND_WAIT, clock=time.monotonic, sleep=time
         sleep(wait * (3 if 429 in last.values() else 1))
 
 
-def weekly(read, out, live=None):
+def weekly(read, out, live=None, look=check):
     """Every source file of every published version, and every Pages row of every hosted version.
 
     live is the parsed live status.json. A version counts as hosted only when
     hosted.json lists it, suspended.json does not, and the live site serves
-    it. Writes out/verdict.json: per version, definite and transient failures.
+    it. Writes out/verdict.json: per version, definite and transient failures,
+    and whether the site shows a suspension that is not recorded.
     """
     hosted, suspended, _, _ = read_state()
     live_versions = (live or {}).get('versions', {})
@@ -423,13 +491,15 @@ def weekly(read, out, live=None):
                 failures['definite'] += found['definite']
                 failures['transient'] += found['transient']
                 if serving:
-                    wrong = check({SITE['origin'] + r['path']: (r['size'], r['sha256'])
-                                   for r in data['files'] if 'path' in r}, window=0)
+                    # A version that was just deployed can need up to 15 minutes. So check() looks again
+                    # until then before anything counts as wrong. When all is right it looks once.
+                    wrong = look({SITE['origin'] + r['path']: (r['size'], r['sha256'])
+                                   for r in data['files'] if 'path' in r})
                     for url, status in wrong.items():
                         # Wrong bytes, 404 and 410 are definite (contract section 6).
                         kind = 'definite' if status in (200, 404, 410) else 'transient'
                         failures[kind].append(f'{url}: status {status}')
-        verdict[v] = dict(hosted=serving, **failures)
+        verdict[v] = dict(hosted=serving, unrecorded=v in unrecorded(live), **failures)
     Path(out).mkdir(parents=True, exist_ok=True)
     (Path(out)/'verdict.json').write_bytes(common.dumps(verdict))
     return verdict
@@ -440,7 +510,7 @@ if __name__ == '__main__':
     env = os.environ
     read = (lambda p: pipeline.api(p))
     if a[:1] == ['plan'] and len(a) in (2, 3):
-        result = plan(read, a[2].split() if len(a) == 3 else (), live_status())
+        result = planned(env, read, a[2].split() if len(a) == 3 else ())
         Path(a[1]).write_bytes(common.dumps(result))
         print(json.dumps(result, indent=1))
         if env.get('GITHUB_OUTPUT'):
@@ -454,7 +524,10 @@ if __name__ == '__main__':
         print('No known consumer pins', ', '.join(a[1:]))
     elif a[:1] == ['build'] and len(a) == 3:
         # The Pages artifact is OUT/<folder>, served at <origin><folder>.
-        print('Site bytes', build(read, a[2], common.read_json(a[1])), 'in', Path(a[2])/SITE['folder'])
+        print('Site bytes', site(env, read, a[2], common.read_json(a[1])), 'in', Path(a[2])/SITE['folder'])
+    elif a[:1] == ['look'] and len(a) == 2:
+        look(env, read, common.read_json(a[1]))
+        print('The plan still holds.')
     elif a[:1] == ['check'] and len(a) == 2:
         p = common.read_json(a[1])
         inventories = {}

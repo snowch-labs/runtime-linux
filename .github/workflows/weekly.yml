@@ -1,5 +1,5 @@
 name: Hosting check
-# Weekly, and hourly while its issue is open: every source file of every
+# Weekly, and hourly while its issue is open. Each hourly run asks whether a check is due: every source file of every
 # published version, and every Pages row of every hosted version, downloaded
 # anonymously and compared by decoded bytes. A failure opens or updates one
 # issue. A definite failure of a hosted version, or transient failures for 24
@@ -23,6 +23,7 @@ jobs:
     permissions:
       contents: read
       issues: read
+      actions: read
     outputs:
       run: ${{ steps.gate.outputs.run }}
     steps:

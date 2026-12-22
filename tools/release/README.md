@@ -123,6 +123,33 @@ and `{{snapshot_run}}`, `{{snapshot_url}}` and `{{snapshot_sha256}}` from
 `expect.snapshot`.
 The notes must keep both warnings.
 
+## Take a version down
+
+Run `pages.yml` by hand and name the version. Only the site changes: the
+release and its source stay. See that the run ends green. If it is red or
+cancelled, start a new run. Then record the takedown in
+`release/suspended.json` by pull request, before you merge anything else.
+
+Pages can serve an old `status.json` for 10 to 15 minutes. So a deploy
+also reads which takedowns GitHub lists for the last 30 minutes, from the
+names of their runs. It looks at those, at the live site and at the head
+of `main` when it plans, after the build, and right before it goes live.
+It stops, red, when `main` has moved on or when it would bring a version
+back. That is meant: do not run it again. The run for the new head of
+`main` deploys. A takedown goes on when `main` moves while it runs, but an
+old one cannot be run again.
+
+One gap is left. A deploy that finishes its site at the very moment a
+takedown starts can still cancel the takedown's waiting job. The takedown
+then ends as cancelled, never green.
+
+To bring a version back, take it out of `suspended.json` by pull request,
+an hour or more after the takedown.
+
+The hosting check asks when the last check on this repository's own `main`
+gave a result, so a late or missing scheduled run is made up for by the
+next hourly one.
+
 ## The reviewed capture
 
 For v0.2.0-rc.2 the licensing review passed run 50853992674 of the
