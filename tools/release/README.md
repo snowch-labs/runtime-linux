@@ -115,10 +115,6 @@ tree in `testdata/tree-names.txt`.
   `release/consumers.json`. `plan` does the same before a deploy retires a
   version. It stops if a consumer still pins the version, or if a site
   cannot be read. A suspension never waits for this.
-  A version that is published but not in `hosted.json` yet has
-  `pending: true` in `status.json`, and the site says that it is not
-  hosted yet. Its state is still `retired`, because released frames know
-  only hosted, retired and suspended.
 - `watch.py` acts on the hosting check: `gate` and `report`.
 
 Release notes live in `release/notes/`. Placeholders such as
@@ -139,9 +135,15 @@ also reads which takedowns GitHub lists for the last 30 minutes, from the
 names of their runs. It looks at those, at the live site and at the head
 of `main` when it plans, after the build, and right before it goes live.
 It stops, red, when `main` has moved on or when it would bring a version
-back. That is meant: do not run it again. The run for the new head of
-`main` deploys. A takedown goes on when `main` moves while it runs, but an
-old one cannot be run again.
+back. That is meant: do not run it again. A takedown goes on when `main`
+moves while it runs, unless a pull request changed meanwhile what else is
+served. Then it stops too: start a new one. An old one cannot be run
+again.
+
+A new head of `main` is deployed only after its Checks and Release runs
+pass. If one of them hangs or is red, a deploy that you need waits, and
+nothing tries again by itself: run that one again, or fix `main`. A
+takedown by hand works meanwhile.
 
 One gap is left. A deploy that finishes its site at the very moment a
 takedown starts can still cancel the takedown's waiting job. The takedown
@@ -149,6 +151,11 @@ then ends as cancelled, never green.
 
 To bring a version back, take it out of `suspended.json` by pull request,
 an hour or more after the takedown.
+
+A version that is published but not in `hosted.json` yet has
+`pending: true` in `status.json`, and the site says that it is not hosted
+yet. Its state is still `retired`, because released frames know only
+hosted, retired and suspended.
 
 The hosting check asks when the last check on this repository's own `main`
 gave a result, so a late or missing scheduled run is made up for by the

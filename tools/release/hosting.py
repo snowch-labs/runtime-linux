@@ -21,6 +21,7 @@ Commands:
   sources OUT     the weekly check: every source file of every published version,
                   and every Pages row of every hosted version; writes a verdict
 """
+import base64
 import concurrent.futures
 import datetime
 import gzip
@@ -151,6 +152,11 @@ def takedowns(read, at=None):
             and (r['status'] != 'completed'
                  or at - datetime.datetime.fromisoformat(r['updated_at'].replace('Z', '+00:00')) < RECENT)
             for word in r['display_title'].split() if common.VERSION.fullmatch(word)}
+
+
+def hosted_now(live):
+    """Versions that the live status.json shows as hosted."""
+    return {v for v, s in ((live or {}).get('versions') or {}).items() if s.get('state') == 'hosted'}
 
 
 def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reasons=None):
@@ -287,15 +293,16 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
     hosted, suspended, withdrawn, reasons = read_state(root)
     for v in suspend:
         common.version(v, SITE['runtime'])
-        require(v in hosted, f'{v} is not hosted, so there is nothing to suspend')
+        # A pull request can retire a version, and its deploy then stop. The site still serves it.
+        require(v in hosted or v in hosted_now(live), f'{v} is not hosted, so there is nothing to suspend')
     rows = published(read)
     versions = {}
     for v, r in rows.items():
         digests = [a['digest'] for a in r['assets'] if a['name'] == 'inventory.json']
         require(len(digests) == 1 and digests[0].startswith('sha256:'), f'{v} has no inventory.json')
         versions[v] = digests[0].removeprefix('sha256:')
-    served, status = decide(hosted, suspended, withdrawn, versions, live, set(suspend) | (set(down) & set(hosted)), reasons)
-    before = {v for v, s in ((live or {}).get('versions') or {}).items() if s.get('state') == 'hosted'}
+    served, status = decide(hosted, suspended, withdrawn, versions, live, set(suspend) | (set(down) & (set(hosted) | hosted_now(live))), reasons)
+    before = hosted_now(live)
     retiring = sorted(v for v in before if status['versions'].get(v, {}).get('state') == 'retired')
     if not suspend:
         consumers = pipeline.release_state.consumers((root/'release'/'consumers.json').read_bytes())
@@ -313,15 +320,38 @@ def current(env, read):
     """
     if env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and env['GITHUB_RUN_ATTEMPT'] == '1':
         return
-    require(read('commits/main')['sha'] == env['GITHUB_SHA'], 'main has moved on. Nothing was deployed. The run for the '
-            'new head of main deploys it. To take a version down, start a new run in place of running this one again.')
+    require(read('commits/main')['sha'] == env['GITHUB_SHA'], 'main has moved on. Nothing was deployed. The new head of '
+            'main is deployed after its Checks and Release runs pass. To take a version down, start a new run in place '
+            'of running this one again.')
 
 
 def still_right(p, live, down=()):
     """Refuse a plan that would bring back a version taken down since the plan was made."""
     back = sorted(set(p['served']) & (unrecorded(live) | set(down)), key=order)
     require(not back, 'Taken down since this deploy was planned: ' + ', '.join(back) + '. Nothing was deployed. '
-            'Run the workflow again: the new plan keeps it down.')
+            'Do not run this again. See that the takedown of ' + ', '.join(back) + ' ends green. It keeps down what '
+            'this run was to take down too.')
+
+
+def main_state(read):
+    """What the head of main says should be hosted: hosted.json without suspended.json."""
+    def file(name):
+        row = read(f'contents/release/{name}?ref=main')
+        require(row['type'] == 'file' and row['encoding'] == 'base64', 'Unexpected answer for ' + name)
+        return base64.b64decode(row['content'])
+    state = pipeline.release_state
+    return set(state.hosted(file('hosted.json'))) - set(state.suspended(file('suspended.json')))
+
+
+def takedown_fits(p, wanted, out):
+    """Refuse a takedown whose other versions are no longer the ones that main wants.
+
+    main may move while a takedown runs. If a pull request suspended or hosted another version
+    meanwhile, this site would undo that. wanted: from main_state(). out: what is taken down.
+    """
+    differ = sorted(set(p['served']) ^ (wanted - out), key=order)
+    require(not differ, 'main changed since this takedown was planned: ' + ', '.join(differ) + '. Nothing was deployed. '
+            'Start a new run to take the version down.')
 
 
 def assets_of(read, v):
@@ -410,7 +440,11 @@ def planned(env, read, suspend=(), live=live_status, root=pipeline.ROOT):
 def look(env, read, p, live=live_status):
     """The last look: at the end of the site job, and again in the deploy job, whose turn can come much later."""
     current(env, read)
-    still_right(p, live(), takedowns(read))
+    seen, down = live(), takedowns(read)
+    still_right(p, seen, down)
+    if env['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+        named = {v for v, s in p['status']['versions'].items() if s['state'] == 'suspended' and not s['recorded']}
+        takedown_fits(p, main_state(read), named | unrecorded(seen) | down)
 
 
 def site(env, read, out, p, live=live_status):
