@@ -99,13 +99,17 @@ def failing_since(verdict, issue, at):
 
     The times come from the hidden line in the issue's body. A version that passed has none there.
     A line that is missing or cannot be read counts as from now: that can only make the wait longer.
+    A check that could not read the live status.json does not know what is hosted. It keeps the times
+    that are there and adds none.
     """
     found = SINCE.search((issue or {}).get('body') or '')
     try:
-        old = {v: parse_time(t) for v, t in json.loads(found[1]).items()}
-        return {v: min(old.get(v, at), at) for v, r in failing(verdict).items() if r['hosted']}
+        old = {v: parse_time(t) for v, t in json.loads(found[1]).items()} if found else {}
+        past = {v: min(t, at) for v, t in old.items()}
     except (TypeError, ValueError, AttributeError):
-        return {v: at for v, r in failing(verdict).items() if r['hosted']}
+        past = {}
+    return {v: past.get(v, at) for v, r in failing(verdict).items()
+            if r['hosted'] or (r.get('unrecorded') is None and v in past)}
 
 
 def with_since(body, since):
@@ -120,7 +124,8 @@ def decide(verdict, issue, at):
     if not bad:
         return ('close' if issue else 'none'), []
     since = failing_since(verdict, issue, at)
-    suspend = sorted((v for v in since if bad[v]['definite'] or at - since[v] >= TRANSIENT_LIMIT), key=hosting.order)
+    suspend = sorted((v for v in since if bad[v]['hosted']
+                      and (bad[v]['definite'] or at - since[v] >= TRANSIENT_LIMIT)), key=hosting.order)
     return ('comment' if issue else 'open'), suspend
 
 

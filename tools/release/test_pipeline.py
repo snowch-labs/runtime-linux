@@ -1277,6 +1277,20 @@ class Watch(unittest.TestCase):
                       issue('{"v0.2.0-rc.1": "2027-02-01T00:00:00Z"}'), {'body': None}, {'body': 'No line.'}):
             self.assertEqual(watch.decide({**ok, **slow, **gone}, other, self.AT), ('comment', []), other)
 
+    def test_a_check_that_did_not_learn_what_is_hosted_keeps_the_hours(self):
+        day = watch.datetime.timedelta(hours=24)
+        issue = {'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT - day})}
+        slow = dict(hosted=True, unrecorded=False, definite=[], transient=['503'])
+        lost = {v: dict(hosted=False, unrecorded=None, definite=[], transient=['status.json'])
+                for v in ('v0.2.0-rc.1', 'v0.2.0-rc.2')}
+        self.assertEqual(watch.failing_since(lost, issue, self.AT), {'v0.2.0-rc.1': self.AT - day}, 'kept, and none added')
+        self.assertEqual(watch.decide(lost, issue, self.AT), ('comment', []), 'it takes nothing down itself')
+        issue = {'body': watch.with_since(issue['body'], watch.failing_since(lost, issue, self.AT))}
+        self.assertEqual(watch.decide({'v0.2.0-rc.1': slow}, issue, self.AT), ('comment', ['v0.2.0-rc.1']))
+        # The site says that the version is down: its hours end.
+        down = {'v0.2.0-rc.1': {**slow, 'hosted': False}}
+        self.assertEqual(watch.failing_since(down, issue, self.AT), {})
+
     def test_the_hours_of_each_version_are_kept_in_the_issue(self):
         issue, hour = None, watch.datetime.timedelta(hours=1)
 
