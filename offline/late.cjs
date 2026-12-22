@@ -6,7 +6,9 @@
 //   As check.cjs. CASE: never, back, stop, missing, signin (a web page in
 //   place of the file, once), halt (stop during a start), portal (a web
 //   page in place of a start module, once, that the browser may keep),
-//   blocked (a browser that lets the page keep nothing); all when none is named.
+//   blocked (a browser that lets the page keep nothing), look (a course opens
+//   the frame twice just to ask what is kept, and starts Linux later); all
+//   when none is named.
 // v0.2.0-rc.1 and rc.2 fail here: after about 190 seconds the build ends with
 // "Input/output error", and so does the next one.
 const fs = require('node:fs');
@@ -27,10 +29,12 @@ const OPTIONS = {executablePath: process.env.CHROMIUM, args: ['--no-proxy-server
 
 function serve(root, folder, version) {
   // hold: what happens to the first disk file that the build asks for.
-  const state = {hold: null, file: null, asked: 0, onAsked: null};
+  const state = {hold: null, file: null, asked: 0, onAsked: null, log: [], online: true};
   const status = JSON.stringify({runtime: 'runtime-linux', versions: {[version]: {state: 'hosted'}}});
   const server = http.createServer((req, res) => {
+    if (!state.online) return req.socket.destroy();
     const url = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    state.log.push(url);
     if (url === '/' + folder + 'status.json') return res.writeHead(200, {'Content-Type': TYPES['.json']}).end(status);
     const name = url.slice(('/' + folder + version + '/').length);
     if (state.hold === 'portal' && name === 'loader.mjs' && ++state.asked === 1)
@@ -109,6 +113,29 @@ async function check(name, browser, root, folder, version) {
       assert.deepEqual([ended.ok, ended.code, Date.now() - at < 5000], [false, 'stopped', true], JSON.stringify(ended));
       state.hold = state.onAsked = null;
     }
+    if (name === 'look') {
+      const open = async () => {
+        await page.goto(base + 'offline-manifest.json');
+        await page.evaluate(connect, base + 'frame.html');
+      };
+      await page.waitForFunction(() => navigator.serviceWorker.getRegistration('./').then((r) => !!r?.active));
+      state.log.length = 0;
+      await open();
+      assert.equal((await call('hello')).result.kept.files, 0);
+      assert.equal((await call('usage')).ok, true);
+      await page.waitForTimeout(3000);
+      assert.ok(await page.evaluate(() => !!document.querySelector('iframe').contentWindow.navigator.serviceWorker.controller));
+      const asked = state.log.map((url) => path.basename(url));
+      assert.deepEqual(asked.filter((n) => !['frame.html', 'frame.mjs', 'sw.js', 'offline-manifest.json'].includes(n)), []);
+      assert.equal((await call('start')).ok, true);
+      assert.equal((await call('run', BUILD)).result?.out, 'built\n');
+      await page.waitForFunction((b) => Promise.all(['frame.html', 'frame.mjs', 'prepared.gz', 'console.mjs']
+        .map((n) => caches.match(b + n))).then((all) => all.every(Boolean)), base, {timeout: 120000, polling: 1000});
+      state.online = false;
+      // The course's own page is not the runtime's to keep: leave it open.
+      await page.evaluate(() => document.querySelector('iframe').remove());
+      await page.evaluate(connect, base + 'frame.html');
+    }
     if (name === 'portal') state.hold = name;
     if (name === 'blocked')
       assert.equal(await page.evaluate(() => caches.keys().then(() => 'open', () => 'blocked')), 'blocked');
@@ -119,7 +146,7 @@ async function check(name, browser, root, folder, version) {
       if (name === 'back') setTimeout(() => { state.hold = null; }, 40000);
       if (name === 'stop') stop = new Promise((done) => setTimeout(done, 8000)).then(() => call('interrupt'));
     };
-    if (['halt', 'portal', 'blocked'].includes(name)) {
+    if (['halt', 'portal', 'blocked', 'look'].includes(name)) {
       if (name === 'portal') assert.equal(state.asked, 2);
       state.hold = null;
       const kept = name === 'blocked' ? 'blocked' : 'on';
@@ -176,7 +203,7 @@ async function main([site, version, ...cases]) {
   const browser = await chromium.launch(OPTIONS);
   try {
     // Side by side: each spends most of its time waiting.
-    const names = cases.length ? cases : ['never', 'back', 'stop', 'missing', 'signin', 'halt', 'portal', 'blocked'];
+    const names = cases.length ? cases : ['never', 'back', 'stop', 'missing', 'signin', 'halt', 'portal', 'blocked', 'look'];
     const done = await Promise.allSettled(names.map((n) => check(n, browser, path.resolve(site), 'runtime-linux/', version)));
     for (const [i, r] of done.entries())
       console.log(JSON.stringify(r.value ?? {case: names[i], passed: false, error: String(r.reason?.message).slice(0, 1500)}));

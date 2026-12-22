@@ -333,7 +333,8 @@ CHROMIUM=$(command -v google-chrome) node offline/late.cjs OUT/site VERSION
 `late.cjs` holds back a disk file during the first GCC build: for good, for
 40 seconds, until the learner stops the build, with a 404, or with a web
 page in place of the file. It also stops Linux during a start, gives a web page in place
-of a start module, and starts Linux in a browser that blocks storage. The page must
+of a start module, starts Linux in a browser that blocks storage, and opens the
+frame without a start: no notice may be fetched. The page must
 hear of the network, never get a compiler error for it, and build again
 when the network is back. v0.2.0-rc.1 and rc.2 fail it.
 
