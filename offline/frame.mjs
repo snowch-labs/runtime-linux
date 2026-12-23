@@ -466,7 +466,10 @@ export function commands(env) {
     const cache = await open();
     const manifest = await savedManifest(base, version, cache);
     const consent = await cache.match(consentKey(base));
-    const sets = consent ? (await consent.json().catch(() => ({}))).sets ?? 'all' : null;
+    // A mark that does not say what was chosen stands for core alone: what is
+    // not known to be chosen is not downloaded.
+    const noted = consent ? (await consent.json().catch(() => null))?.sets : null;
+    const sets = !consent ? null : noted === 'all' ? 'all' : Array.isArray(noted) ? noted : [];
     // A save that was cut off before every notice was here has no manifest
     // yet. The learner did ask for it, so it can be resumed.
     if (!manifest) return {saved: consent ? 'partial' : 'none', kept: {files: 0, bytes: 0}, cache, chosen: sets};
@@ -662,12 +665,16 @@ export function commands(env) {
     // request, and never for a version the site does not host. sets: the
     // add-ons to save with core; every file when left out. resume: true
     // carries on a save the learner asked for earlier, without a new request.
+    // It saves what was chosen then and no more, whatever the learner clicks
+    // while it waits: only a call without resume can choose more.
     async save({sets: names, resume = false} = {}, progress, user = false) {
       await needStorage();
-      const asked = user || env.activated();
-      const before = await state();
-      if (!asked && !(resume && names === undefined && before.saved !== 'none')) throw new Refused('needs-user-action',
-        'Saving needs the learner to ask for it: call save from a click, or use the button in the frame.');
+      const asked = !resume && (user || env.activated());
+      const allow = (now) => {
+        if (!asked && !(resume && names === undefined && now.saved !== 'none')) throw new Refused('needs-user-action',
+          'Saving needs the learner to ask for it: call save from a click, or use the button in the frame.');
+      };
+      allow(await state());
       const status = await readStatus(base, version, env.fetcher);
       if (!status.reachable) throw new Refused('network', 'Nothing was saved: the network did not answer. ' +
         'Check your connection, then try again.', status);
@@ -676,9 +683,14 @@ export function commands(env) {
       const persisted = await env.storage?.persist?.().catch(() => false) ?? false;
       const {buffer: manifestBytes} = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher});
       const manifest = readManifest(manifestBytes, version);
+      // What is chosen now: the network may have taken long, and another tab
+      // may have chosen more, or removed the saved copy.
+      const before = await state();
+      allow(before);
       const sets = asked ? merge(before.chosen, names, manifest) : before.chosen;
       const cache = await open();
-      await cache.put(consentKey(base), new Response(JSON.stringify({sets}), {headers: {'content-type': 'application/json'}}));
+      if (asked) await cache.put(consentKey(base), new Response(JSON.stringify({sets}),
+        {headers: {'content-type': 'application/json'}}));
       const result = await save({base, manifestBytes, manifest: {...manifest, files: chosen(manifest, sets)}, cache,
         fetcher: env.fetcher, progress});
       return {...result, persisted, resumed: !asked, sets};

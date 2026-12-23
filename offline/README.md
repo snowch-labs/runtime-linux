@@ -175,8 +175,11 @@ offline when the fast restore fails.
   it, the course shows the frame's button.
 - A save the learner asked for writes a consent mark in the version's
   cache. `save({resume: true})` carries it on later without a new user
-  action, for example after the tab was closed. Without the mark it is
-  refused.
+  action, for example after the tab was closed. It saves the add-ons that
+  the mark names and no more, also when the learner clicks while it waits.
+  With `sets`, or without the mark, it is refused with
+  `needs-user-action`, click or not. A mark that does not say what was
+  chosen stands for the core set alone.
 - The mark is there from the start of a save. So a save that was cut off
   before every notice was kept, and so before the manifest was, counts as
   `partial` and can be resumed too.
@@ -310,10 +313,10 @@ general message for a code it does not know.
 | `verify` | every kept or saved file read back and checked |
 | `remove` | deletes this version's cache, or `{version}`'s, on the learner's request. The keep setting stays. It does not stop a running Linux: with keeping on, the files the guest reads next are kept again at once, after the notices and the manifest. Stop Linux first, or turn keeping off, to keep nothing more. |
 | `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
-| `start` | `restored`, `saved`, `kept`, `keeping` (`on`, `off` when the learner turned it off, or `blocked` when the browser keeps nothing on this visit), what `status.json` said, and `fallback` when a restore failed and Linux booted normally. A second `start` during a start gets the same reply |
+| `start` | `restored`, `saved`, `kept`, `keeping` (`on`, `off` when the learner turned it off, or `blocked` when the browser keeps nothing on this visit), what `status.json` said, and `fallback` when a restore failed and Linux booted normally. A second `start` during a start gets the same reply. A page that gives up a start must send `stop` at once: a later `stop` also ends a start that came after it |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err`. With `interrupt: true`, `interrupt` reaches a program that handles Ctrl+C; this costs about 0.1 s |
 | `interrupt` | Ctrl+C. Linux and its files stay. It goes to the script of a `run`, or to a `check`, that is under way: the reply is `{interrupted, ended}`, and the `run` itself ends with `interrupted: true` and its status, 130 for a program that Ctrl+C ended. A script that has not ended after 2 seconds, or one run without `interrupt: true`, is killed: status 137. The reply always comes within about 8 seconds. `ended: false` then means that Linux cannot end the script, as when it is short of memory: offer `stop`, and `start` again. `{force: false}` kills nothing. With nothing of that kind under way, it goes to the program that `open` started, and the reply also has `answer`, as `more` gives it. A program that handles Ctrl+C goes on: `close` stops it |
-| `open` | `{directory, program, seconds}`: start a built program on a terminal of its own, to type into. One at a time. The reply, here and for `type`, `more`, `end` and `close`, is `{state, status, ms, out}`: `state` is `wait` (for a line), `run` (still running: call `more`), `exit`, `time` (it ran for `seconds`), `output` (it wrote 48 kB), `stop` or `gone`. `ms` is the time it ran. Waiting for the learner does not count. A program with a child or a thread that runs on is not waiting: it is `run`, also when it asks for a line, and its time counts |
+| `open` | `{directory, program, seconds}`: start a built program on a terminal of its own, to type into. One at a time. The reply, here and for `type`, `more`, `end` and `close`, is `{state, status, ms, out}`: `state` is `wait` (for a line), `run` (still running: call `more`), `exit`, `time` (it ran for `seconds`), `output` (it wrote 48 kB), `stop` or `gone`. `ms` is the time it ran. Waiting for the learner does not count. A program with a child or a thread that runs on is not waiting: it is `run`, also when it asks for a line, and its time counts. So a program that prints from a second thread while it asks for input uses up its limit slowly: with a limit of 30 s, in about three minutes. A program that waits in `poll()`, or whose child or second thread reads the line, also counts as `run` |
 | `type` | `{line}`: type one line and Enter |
 | `more` | hear more from a program whose last state was `run` |
 | `end` | end the input, as Ctrl+D does |

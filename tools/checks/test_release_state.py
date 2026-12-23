@@ -47,7 +47,7 @@ class Repository(unittest.TestCase):
         # what hosted.json lists, whatever the manifest says.
         m, serve, held = state.check()
         self.assertIsNone(m)
-        self.assertEqual(serve, ['v0.2.0-rc.1', 'v0.2.0-rc.2'])
+        self.assertEqual(serve, ['v0.2.0-rc.2', 'v0.2.0-rc.3'])
         self.assertEqual(held, [])
 
 
