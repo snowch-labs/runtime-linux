@@ -1179,38 +1179,44 @@ class Check(unittest.TestCase):
 class Watch(unittest.TestCase):
     AT = watch.parse_time('2027-01-06T10:23:00Z')  # a Wednesday
 
+    def setUp(self):
+        self.slept = []
+        patch = mock.patch('time.sleep', self.slept.append)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_gate(self):
         hour = watch.datetime.timedelta(hours=1)
         last_week, now = self.AT - 168 * hour, self.AT
-        self.assertTrue(watch.gate('schedule', None, last_week, now))
+        self.assertTrue(watch.gate('schedule', [], last_week, now))
         # The run at 10:23 came late, or was left out. The next one checks.
         for late in (1, 5, 40):
-            self.assertTrue(watch.gate('schedule', None, last_week, now + late * hour))
-        self.assertTrue(watch.gate('schedule', None, None, now + 40 * hour), 'no result is known')
+            self.assertTrue(watch.gate('schedule', [], last_week, now + late * hour))
+        self.assertTrue(watch.gate('schedule', [], None, now + 40 * hour), 'no result is known')
         # Checked since Wednesday 10:00: nothing until the next one.
         for later in (1, 40, 167):
-            self.assertFalse(watch.gate('schedule', None, now, now + later * hour))
-        self.assertFalse(watch.gate('schedule', None, last_week, now - hour), 'not yet due')
-        self.assertTrue(watch.gate('schedule', None, now, now + 168 * hour))
-        self.assertTrue(watch.gate('schedule', {'number': 1}, now, now + hour))
-        self.assertTrue(watch.gate('workflow_dispatch', None, now, now + hour))
+            self.assertFalse(watch.gate('schedule', [], now, now + later * hour))
+        self.assertFalse(watch.gate('schedule', [], last_week, now - hour), 'not yet due')
+        self.assertTrue(watch.gate('schedule', [], now, now + 168 * hour))
+        self.assertTrue(watch.gate('schedule', [{'number': 1}], now, now + hour))
+        self.assertTrue(watch.gate('workflow_dispatch', [], now, now + hour))
 
-    def test_the_last_result(self):
-        def row(at, branch='main', name='verdict', source=1504450567):
+    def test_the_last_check_that_was_done(self):
+        def row(at, branch='main', name='checked', source=1504450567):
             return {'name': name, 'created_at': at, 'workflow_run': {
                 'head_branch': branch, 'repository_id': 1504450567, 'head_repository_id': source}}
         asked = []
 
         def read(rows):
             return lambda path: asked.append(path) or {'artifacts': rows}
-        self.assertIsNone(watch.last_result(read([])))
-        self.assertEqual(watch.last_result(read([row('2027-01-06T10:40:00Z'), row('2026-12-30T10:40:00Z'),
+        self.assertIsNone(watch.last_done(read([])))
+        self.assertEqual(watch.last_done(read([row('2027-01-06T10:40:00Z'), row('2026-12-30T10:40:00Z'),
                                                  row('2027-01-07T10:40:00Z', 'other'),
-                                                 row('2027-01-08T10:40:00Z', name='release-files'),
+                                                 row('2027-01-08T10:40:00Z', name='verdict'),  # its report failed
                                                  row('2027-01-09T10:40:00Z', source=5),     # main of a fork
                                                  {**row('2027-01-10T10:40:00Z'), 'workflow_run': None}])),
                          watch.parse_time('2027-01-06T10:40:00Z'))
-        self.assertEqual(asked[0], 'actions/artifacts?name=verdict&per_page=100')
+        self.assertEqual(asked[0], 'actions/artifacts?name=checked&per_page=100')
 
     def test_a_takedown_that_is_not_recorded_has_its_own_issue(self):
         down = self.verdict(v0_2_0_rc_1=dict(hosted=False, unrecorded=True))
@@ -1223,7 +1229,7 @@ class Watch(unittest.TestCase):
             return calls
         # The failure issue closes as before.
         calls = writes(down, failure)
-        self.assertEqual([c[:2] for c in calls], [('issues/3/comments', 'POST'), ('issues/3', 'PATCH'), ('issues', 'POST')])
+        self.assertEqual([c[:2] for c in calls], [('issues/3', 'PATCH'), ('issues/3/comments', 'POST'), ('issues', 'POST')])
         self.assertEqual(calls[2][2]['title'], watch.RECORD)
         self.assertIn('v0.2.0-rc.1', calls[2][2]['body'])
         self.assertIn('Record it there by pull request', calls[2][2]['body'])
@@ -1238,11 +1244,11 @@ class Watch(unittest.TestCase):
         silent = {v: {**r, 'unrecorded': None} for v, r in self.verdict().items()}
         self.assertEqual(writes(silent, record), [], 'the site did not say')
         # Recorded: closed.
-        self.assertEqual([c[:2] for c in writes(self.verdict(), record)], [('issues/4/comments', 'POST'), ('issues/4', 'PATCH')])
+        self.assertEqual([c[:2] for c in writes(self.verdict(), record)], [('issues/4', 'PATCH'), ('issues/4/comments', 'POST')])
         # Only the failure issue asks for a check each hour.
         read = (lambda p: [record])
-        self.assertIsNone(watch.open_issue(read))
-        self.assertEqual(watch.open_issue(read, watch.RECORD), record)
+        self.assertEqual(watch.open_issues(read), [])
+        self.assertEqual(watch.open_issues(read, watch.RECORD), [record])
 
     def verdict(self, **rows):
         base = {'v0.2.0-rc.1': dict(hosted=True, unrecorded=False, definite=[], transient=[]),
@@ -1364,13 +1370,13 @@ class Watch(unittest.TestCase):
         issue = {'number': 3, 'title': watch.TITLE, 'created_at': '2027-01-01T00:00:00Z'}
         verdict['v0.2.0-rc.1']['definite'] = []
         watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
-        self.assertEqual([c[:2] for c in calls], [('issues/3/comments', 'POST'), ('issues/3', 'PATCH')])
+        self.assertEqual([c[:2] for c in calls], [('issues/3', 'PATCH'), ('issues/3/comments', 'POST')])
 
     def test_a_closed_issue_that_is_opened_again_starts_the_hours_again(self):
         calls = []
         issue = {'number': 3, 'title': watch.TITLE, 'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT}, self.AT)}
         watch.report(self.verdict(), {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
-        self.assertEqual(calls[1], ('issues/3', 'PATCH', {'state': 'closed', 'state_reason': 'completed', 'body': 'Problems.'}))
+        self.assertEqual(calls[0], ('issues/3', 'PATCH', {'state': 'closed', 'state_reason': 'completed', 'body': 'Problems.'}))
 
     def test_a_fault_with_the_record_does_not_stop_a_takedown(self):
         calls = []
@@ -1400,7 +1406,7 @@ class Watch(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, 'refused' if refused and asked else 'no answer'):
                     watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=unread, write=write)
                 # Nothing else is written: an issue may be open already.
-                self.assertEqual(calls, [('actions/workflows/pages.yml/dispatches', v) for v in asked])
+                self.assertEqual(calls, [('actions/workflows/pages.yml/dispatches', v) for v in asked] * (4 if refused else 1))
 
     def test_two_open_issues_do_not_stop_a_takedown(self):
         day = watch.datetime.timedelta(hours=24)
@@ -1412,11 +1418,54 @@ class Watch(unittest.TestCase):
             watch.report(slow, {'GITHUB_RUN_ID': '6'}, read=lambda p: both, write=lambda *a: calls.append(a))
         self.assertEqual([c[0] for c in calls], ['actions/workflows/pages.yml/dispatches', 'issues/3', 'issues/3/comments'])
         self.assertIn('::warning::More than one open issue called Hosting check failed. Close all but the oldest.', said.getvalue())
-        # All is well: one closes now, and the other in the next check.
-        for left, number in ((both, 3), (both[:1], 5)):
-            calls.clear()
-            watch.report(self.verdict(), {'GITHUB_RUN_ID': '7'}, read=lambda p: left, write=lambda *a: calls.append(a))
-            self.assertEqual([c[0] for c in calls], [f'issues/{number}/comments', f'issues/{number}'])
+
+    def test_a_pass_closes_every_open_issue_of_the_check(self):
+        hour = watch.datetime.timedelta(hours=1)
+        issues = {n: {'number': n, 'title': watch.TITLE, 'state': 'open',
+                      'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT - 30 * hour}, self.AT - hour)} for n in (3, 5)}
+
+        def write(path, method, fields):
+            if method == 'PATCH':
+                issues[int(path.split('/')[1])].update(fields)
+
+        def run(at, verdict):
+            with mock.patch.object(watch, 'now', lambda: at):
+                return watch.report(verdict, {'GITHUB_RUN_ID': '7'}, write=write,
+                                    read=lambda p: [i for i in issues.values() if i['state'] == 'open'])
+        run(self.AT, self.verdict())
+        self.assertEqual([(i['state'], i['body']) for i in issues.values()], [('closed', 'Problems.')] * 2)
+        # One short fault, an hour later.
+        self.assertEqual(run(self.AT + hour, self.verdict(v0_2_0_rc_1=dict(transient=['503'])))[1], [])
+
+    def test_a_refused_read_or_write_is_tried_again(self):
+        issue = {'number': 3, 'title': watch.TITLE, 'body': 'Problems.'}
+        for refusals in (1, 3):
+            calls, left = [], {}
+
+            def slow(call, answer=None):
+                left[call] = left.get(call, refusals + 1) - 1
+                if left[call]:
+                    raise OSError('refused')
+                del left[call]
+                calls.append(call)
+                return answer
+            self.slept.clear()
+            watch.report(self.verdict(), {'GITHUB_RUN_ID': '7'}, read=lambda p: slow('read', [issue] if 'read' not in calls else []),
+                         write=lambda path, method, fields: slow(path))
+            self.assertEqual(calls[:3], ['read', 'issues/3', 'issues/3/comments'])
+            self.assertEqual(self.slept[:refusals], [5, 15, 45][:refusals])
+
+    def test_a_refused_comment_does_not_keep_the_old_times(self):
+        body = watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT}, self.AT)
+        issue = {'number': 3, 'title': watch.TITLE, 'body': body}
+
+        def write(path, method, fields):
+            if path.endswith('/comments'):
+                raise OSError('refused')
+            issue.update(fields)
+        with self.assertRaisesRegex(OSError, 'refused'):
+            watch.report(self.verdict(), {'GITHUB_RUN_ID': '7'}, read=lambda p: [issue], write=write)
+        self.assertEqual((issue['state'], issue['body']), ('closed', 'Problems.'))
 
     def test_a_refused_write_does_not_stop_a_takedown_nor_the_report_of_it(self):
         verdict = self.verdict(v0_2_0_rc_1=dict(definite=['wrong bytes']))
@@ -1432,8 +1481,8 @@ class Watch(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, 'refused'):
                     watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: issues, write=write)
                 self.assertEqual(calls[0][0], 'actions/workflows/pages.yml/dispatches')
-                if refuse == 'actions/':       # the issue says so
-                    self.assertEqual([c[0] for c in calls[1:]], ['issues/3', 'issues/3/comments'] if issues else ['issues'])
+                if refuse == 'actions/':       # after four tries the issue says so
+                    self.assertEqual([c[0] for c in calls[4:]], ['issues/3', 'issues/3/comments'] if issues else ['issues'])
                     self.assertIn('**Perhaps still served.** The request to take down v0.2.0-rc.1 failed.', calls[-1][1]['body'])
                     self.assertNotIn('Asked Pages', calls[-1][1]['body'])
 
@@ -1469,7 +1518,16 @@ class Workflows(unittest.TestCase):
             self.assertIn('\n      contents: read\n', job, start)
         # The report finds the result only when both steps give it this name.
         self.assertEqual(re.findall(r'uses: actions/(up|down)load-artifact@.*\n(?:        .*\n)*?          name: (.*)\n', weekly),
-                         [('up', watch.RESULT), ('down', watch.RESULT)])
+                         [('up', watch.RESULT), ('down', watch.RESULT), ('up', watch.DONE)])
+
+    def test_a_check_is_done_only_after_its_report(self):
+        job = self.text('weekly.yml').partition('\n  report:\n')[2]
+        done = job.partition('watch.py report ')[2]
+        # It is the last step, and GitHub leaves it out when the report failed.
+        self.assertEqual(done.count('\n      - '), 1)
+        self.assertRegex(done, r'      - uses: actions/upload-artifact@.*\n        with:\n          name: ' + watch.DONE + '\n')
+        self.assertNotIn('if:', done)
+        self.assertNotIn('continue-on-error', done)
 
 
 if __name__ == '__main__':

@@ -18,7 +18,7 @@ while the site shows one that is not recorded.
 
 Commands:
   gate     decide whether this run checks: on dispatch, while the issue is open, or when no check
-           has given a result since the last weekly time
+           has been done since the last weekly time. A check is done when its report has ended
   report VERDICT  open, update or close the issue, and dispatch the removal-only deploy when needed
 """
 import datetime
@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sys
+import time
 
 import common
 import hosting
@@ -36,7 +37,9 @@ RECORD = 'Record a suspension'
 # Wednesday 10:00 UTC. weekly.yml is due at minute 23 of every hour. GitHub starts
 # scheduled runs late, or leaves one out, so the time of a run decides nothing by itself.
 WEEKDAY, HOUR = 2, 10
-RESULT = 'verdict'  # the artifact of a check that gave a result
+RESULT = 'verdict'  # the artifact with the result of a check, for its report
+DONE = 'checked'    # the artifact of a check whose report has ended too
+WAITS = 5, 15, 45   # seconds before each new try when GitHub refuses a read or a write
 TRANSIENT_LIMIT = datetime.timedelta(hours=24)
 # After a longer pause than this between two checks, nobody knows what was in between. weekly.yml asks for
 # a run each hour, but GitHub leaves most of them out: the gaps seen are 4 to 8 hours. So it must be well
@@ -55,27 +58,40 @@ def parse_time(value):
     return datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
 
 
-def open_issue(read, title=TITLE):
-    """The open issue with this title that the check opened, or None. Of two, the oldest.
+def again(call):
+    """The same call, tried again when it fails. A write that did arrive can then be there twice, which does no harm."""
+    def tried(*args):
+        for wait in WAITS:
+            try:
+                return call(*args)
+            except Exception as error:
+                print(f'::warning::Trying again in {wait} seconds: {error}')
+                time.sleep(wait)
+        return call(*args)
+    return tried
 
-    A second one, for example one that somebody opened again, must not stop the check. It gets its
-    turn when the first is closed.
+
+def open_issues(read, title=TITLE):
+    """The open issues with this title that the check opened, the oldest first.
+
+    The check goes on with the oldest. A second one, for example one that somebody opened again, must
+    not stop it. When all is well, all of them close.
     """
     rows = read('issues?state=open&creator=' + pipeline.BOT.replace('[bot]', '%5Bbot%5D') + '&per_page=100')
     found = [r for r in rows if r['title'] == title and 'pull_request' not in r]
     if len(found) > 1:
         print(f'::warning::More than one open issue called {title}. Close all but the oldest.')
-    return min(found, key=lambda r: r['number'], default=None)
+    return sorted(found, key=lambda r: r['number'])
 
 
-def last_result(read):
-    """When the last check on main gave a result, or None when none is known."""
-    rows = read(f'actions/artifacts?name={RESULT}&per_page=100')['artifacts']
+def last_done(read):
+    """When the last check on main was done, or None when none is known."""
+    rows = read(f'actions/artifacts?name={DONE}&per_page=100')['artifacts']
     # A fork's pull request can make a file of any name, and its branch can be called main too.
     ours = {'head_branch': 'main', 'repository_id': int(pipeline.REPOSITORY_ID),
             'head_repository_id': int(pipeline.REPOSITORY_ID)}
     times = [parse_time(r['created_at']) for r in rows
-             if r['name'] == RESULT and ours.items() <= (r.get('workflow_run') or {}).items()]
+             if r['name'] == DONE and ours.items() <= (r.get('workflow_run') or {}).items()]
     return max(times, default=None)
 
 
@@ -85,9 +101,9 @@ def due(at):
     return slot if slot <= at else slot - datetime.timedelta(days=7)
 
 
-def gate(event, issue, last, at):
-    """last: when the last check gave a result."""
-    if event == 'workflow_dispatch' or issue is not None:
+def gate(event, issues, last, at):
+    """last: when the last check was done."""
+    if event == 'workflow_dispatch' or issues:
         return True
     return last is None or last < due(at)
 
@@ -139,10 +155,10 @@ def decide(verdict, issue, at):
     return ('comment' if issue else 'open'), suspend
 
 
-def decide_record(verdict, issue):
+def decide_record(verdict, issues):
     """What to do with the issue that asks for the record: none, open or close."""
     left = unrecorded(verdict)
-    if left is None or bool(left) == bool(issue):
+    if left is None or bool(left) == bool(issues):
         return 'none'
     return 'open' if left else 'close'
 
@@ -175,15 +191,24 @@ def record_text(verdict, run_url):
             'leaves it out.\n\nThe first check after that closes this issue. The check runs weekly, and you can start it by hand.')
 
 
+def close(write, issues, words):
+    """Close them all, each without the hidden line: somebody may open it again by hand. The comment
+    comes last, so that a refused comment cannot leave the old times there."""
+    for issue in issues:
+        write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed',
+                                                         body=SINCE.sub('', issue.get('body') or '')))
+        write(f"issues/{issue['number']}/comments", 'POST', dict(body=words))
+
+
 def report(verdict, env, read=None, write=None):
-    read = read or (lambda p: pipeline.api(p))
-    write = write or pipeline.api
+    read, write = again(read or pipeline.api), again(write or pipeline.api)
     # Without the issue nobody knows how long a version has failed. A definite failure needs no such time.
-    issue = unread = None
+    issues, unread = [], None
     try:
-        issue = open_issue(read)
+        issues = open_issues(read)
     except Exception as error:
         unread = error
+    issue = issues[0] if issues else None
     at = now()
     action, suspend = decide(verdict, issue, at)
     since = failing_since(verdict, issue, at)
@@ -206,21 +231,15 @@ def report(verdict, env, read=None, write=None):
         write(f"issues/{issue['number']}", 'PATCH', dict(body=with_since(issue.get('body') or '', since, at)))
         write(f"issues/{issue['number']}/comments", 'POST', dict(body=body))
     elif action == 'close':
-        write(f"issues/{issue['number']}/comments", 'POST',
-              dict(body=f'The hosting check in {run_url} passed. Closing. The weekly schedule resumes.'))
-        # Without the hidden line: somebody may open the issue again by hand.
-        write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed',
-                                                         body=SINCE.sub('', issue.get('body') or '')))
+        close(write, issues, f'The hosting check in {run_url} passed. Closed. The weekly schedule resumes.')
     if failed:
         raise failed
-    issue = open_issue(read, RECORD)
-    record = decide_record(verdict, issue)
+    issues = open_issues(read, RECORD)
+    record = decide_record(verdict, issues)
     if record == 'open':
         write('issues', 'POST', dict(title=RECORD, body=record_text(verdict, run_url)))
     elif record == 'close':
-        write(f"issues/{issue['number']}/comments", 'POST',
-              dict(body=f'The hosting check in {run_url} found every suspension recorded. Closing.'))
-        write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed'))
+        close(write, issues, f'The hosting check in {run_url} found every suspension recorded. Closed.')
     print('Issue action', action, '. Suspend', suspend or 'nothing')
     return action, suspend
 
@@ -236,8 +255,8 @@ if __name__ == '__main__':
     a = sys.argv[1:]
     env = os.environ
     if a == ['gate']:
-        read = (lambda p: pipeline.api(p))
-        run = gate(env['GITHUB_EVENT_NAME'], open_issue(read), last_result(read), now())
+        read = again(pipeline.api)
+        run = gate(env['GITHUB_EVENT_NAME'], open_issues(read), last_done(read), now())
         pipeline.emit(env, dict(run=str(run).lower()))
         print('Run the check:', run)
     elif a[:1] == ['report'] and len(a) == 2:
