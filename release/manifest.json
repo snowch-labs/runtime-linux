@@ -1,12 +1,1 @@
-{
-  "version": "v0.2.0-rc.3",
-  "title": "runtime-linux v0.2.0-rc.3",
-  "notes": "notes/v0.2.0-rc.3.md",
-  "expect": {
-    "snapshot": {
-      "run": 51187421575,
-      "sha256": "2d17bc570f70d60aa3da55c9d870633176b5c5924a3c501b42ca0555ca5391c8",
-      "size": 26041389
-    }
-  }
-}
+null
