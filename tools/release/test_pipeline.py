@@ -1266,11 +1266,17 @@ class Watch(unittest.TestCase):
         slow = {'v0.2.0-rc.1': dict(hosted=True, definite=[], transient=['503'])}
         self.assertEqual(watch.decide({**ok, **slow}, None, self.AT), ('open', []))
 
-        def issue(text):
+        def issue(text, checked='2027-01-06T09:23:00Z'):
+            text = text.replace('}', (', ' if ':' in text else '') + '"checked": "' + checked + '"}')
             return {'created_at': '2026-12-01T00:00:00Z', 'body': 'Problems.\n\n<!-- failing since: ' + text + ' -->'}
         self.assertEqual(watch.decide({**ok, **slow}, issue('{"v0.2.0-rc.1": "2027-01-05T10:23:01Z"}'), self.AT), ('comment', []))
         self.assertEqual(watch.decide({**ok, **slow}, issue('{"v0.2.0-rc.1": "2027-01-05T10:23:00Z"}'), self.AT),
                          ('comment', ['v0.2.0-rc.1']))
+        # Twelve hours without a check: nobody knows what was in between.
+        long = '{"v0.2.0-rc.1": "2027-01-05T10:00:00Z"}'
+        self.assertEqual(watch.decide({**ok, **slow}, issue(long, '2027-01-05T22:23:00Z'), self.AT), ('comment', ['v0.2.0-rc.1']))
+        self.assertEqual(watch.decide({**ok, **slow}, issue(long, '2027-01-05T22:22:59Z'), self.AT), ('comment', []))
+        self.assertEqual(watch.decide({**ok, **slow}, {'body': '<!-- failing since: ' + long + ' -->'}, self.AT), ('comment', []))
         # An old issue says nothing by itself, nor does the time of another version, nor a line that cannot be read.
         for other in (issue('{"v0.1.0": "2026-12-01T00:00:00Z"}'), issue('{}'), issue('{'), issue('[]'), issue('{"v0.2.0-rc.1": 5}'),
                       issue('{"v0.2.0-rc.1": "yesterday"}'), issue('{"v0.2.0-rc.1": "2026-12-01T00:00:00"}'),
@@ -1279,13 +1285,13 @@ class Watch(unittest.TestCase):
 
     def test_a_check_that_did_not_learn_what_is_hosted_keeps_the_hours(self):
         day = watch.datetime.timedelta(hours=24)
-        issue = {'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT - day})}
+        issue = {'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT - day}, self.AT)}
         slow = dict(hosted=True, unrecorded=False, definite=[], transient=['503'])
         lost = {v: dict(hosted=False, unrecorded=None, definite=[], transient=['status.json'])
                 for v in ('v0.2.0-rc.1', 'v0.2.0-rc.2')}
         self.assertEqual(watch.failing_since(lost, issue, self.AT), {'v0.2.0-rc.1': self.AT - day}, 'kept, and none added')
         self.assertEqual(watch.decide(lost, issue, self.AT), ('comment', []), 'it takes nothing down itself')
-        issue = {'body': watch.with_since(issue['body'], watch.failing_since(lost, issue, self.AT))}
+        issue = {'body': watch.with_since(issue['body'], watch.failing_since(lost, issue, self.AT), self.AT)}
         self.assertEqual(watch.decide({'v0.2.0-rc.1': slow}, issue, self.AT), ('comment', ['v0.2.0-rc.1']))
         # The site says that the version is down: its hours end.
         down = {'v0.2.0-rc.1': {**slow, 'hosted': False}}
@@ -1325,6 +1331,25 @@ class Watch(unittest.TestCase):
         self.assertEqual(run(later + 27 * hour), [])
         self.assertIsNone(issue, 'closed')
 
+    def test_a_version_that_keeps_failing_comes_down_with_the_gaps_that_github_leaves(self):
+        # Between the scheduled runs, 21 to 23 December 2026.
+        seen = (6.4, 7.6, 7.8, 5.2, 4.4)
+        slow = {'v0.2.0-rc.1': dict(hosted=True, unrecorded=False, definite=[], transient=['503'])}
+
+        def down(gaps):
+            at, issue, hours = self.AT, None, 0
+            for gap in gaps:
+                if watch.decide(slow, issue, at)[1]:
+                    return hours
+                issue = {'body': watch.with_since('Problems.', watch.failing_since(slow, issue, at), at)}
+                at, hours = at + watch.datetime.timedelta(hours=gap), hours + gap
+        for first in range(5):
+            hours = down((seen[first:] + seen[:first]) * 3)
+            self.assertTrue(hours and 24 <= hours < 32, (first, hours))
+        self.assertGreaterEqual(watch.PAUSE, 1.5 * watch.datetime.timedelta(hours=max(seen)))
+        self.assertLess(watch.PAUSE, watch.TRANSIENT_LIMIT)
+        self.assertIsNone(down([13] * 20), 'after such pauses nobody knows')
+
     def test_report_writes(self):
         calls = []
         verdict = {'v0.2.0-rc.1': dict(hosted=True, definite=['wrong bytes'], transient=[])}
@@ -1343,7 +1368,7 @@ class Watch(unittest.TestCase):
 
     def test_a_closed_issue_that_is_opened_again_starts_the_hours_again(self):
         calls = []
-        issue = {'number': 3, 'title': watch.TITLE, 'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT})}
+        issue = {'number': 3, 'title': watch.TITLE, 'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT}, self.AT)}
         watch.report(self.verdict(), {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
         self.assertEqual(calls[1], ('issues/3', 'PATCH', {'state': 'closed', 'state_reason': 'completed', 'body': 'Problems.'}))
 
@@ -1379,7 +1404,7 @@ class Watch(unittest.TestCase):
 
     def test_two_open_issues_do_not_stop_a_takedown(self):
         day = watch.datetime.timedelta(hours=24)
-        old = {'number': 3, 'title': watch.TITLE, 'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT - day})}
+        old = {'number': 3, 'title': watch.TITLE, 'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT - day}, self.AT)}
         both = [{'number': 5, 'title': watch.TITLE, 'body': 'Opened again.'}, old]
         calls, said = [], io.StringIO()
         slow = self.verdict(v0_2_0_rc_1=dict(transient=['503']))

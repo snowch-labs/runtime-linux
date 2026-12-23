@@ -1,5 +1,5 @@
 name: Hosting check
-# Weekly, and hourly while its issue is open. Each hourly run asks whether a check is due: every source file of every
+# Weekly, and as often as GitHub starts it while its issue is open. Each run asks whether a check is due: every source file of every
 # published version, and every Pages row of every hosted version, downloaded
 # anonymously and compared by decoded bytes. A failure opens or updates one
 # issue. A definite failure of a hosted version, or transient failures for 24
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Check weekly, or hourly while the issue is open
+      - name: Check weekly, or in each run while the issue is open
         id: gate
         run: python3 -B tools/release/watch.py gate
         env:

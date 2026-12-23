@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Act on the weekly hosting check (contract sections 4 and 6).
 
-The check runs weekly. While its issue is open, it runs hourly. On a
+The check runs weekly. While its issue is open, it runs as often as GitHub
+starts it: asked for each hour, seen every 4 to 8 hours. On a
 definite failure of a hosted version, it asks Pages for a removal-only
 deploy at once. On transient failures of a hosted version that last 24
 hours, it does the same. The hours count for each version by itself, from the
@@ -16,7 +17,7 @@ A second issue asks for the pull request that records a suspension. It is open
 while the site shows one that is not recorded.
 
 Commands:
-  gate     decide whether this hourly run checks: on dispatch, while the issue is open, or when no check
+  gate     decide whether this run checks: on dispatch, while the issue is open, or when no check
            has given a result since the last weekly time
   report VERDICT  open, update or close the issue, and dispatch the removal-only deploy when needed
 """
@@ -37,6 +38,10 @@ RECORD = 'Record a suspension'
 WEEKDAY, HOUR = 2, 10
 RESULT = 'verdict'  # the artifact of a check that gave a result
 TRANSIENT_LIMIT = datetime.timedelta(hours=24)
+# After a longer pause than this between two checks, nobody knows what was in between. weekly.yml asks for
+# a run each hour, but GitHub leaves most of them out: the gaps seen are 4 to 8 hours. So it must be well
+# above those, or a version that keeps failing never comes down, and below TRANSIENT_LIMIT.
+PAUSE = datetime.timedelta(hours=12)
 PAGES = 'pages.yml'
 LIMIT = 60000
 SINCE = re.compile(r'\n*<!-- failing since: (.*) -->\s*\Z')
@@ -104,21 +109,22 @@ def failing_since(verdict, issue, at):
     The times come from the hidden line in the issue's body. A version that passed has none there.
     A line that is missing or cannot be read counts as from now: that can only make the wait longer.
     A check that could not read the live status.json does not know what is hosted. It keeps the times
-    that are there and adds none.
+    that are there and adds none. After a pause in the checks the hours start again.
     """
     found = SINCE.search((issue or {}).get('body') or '')
     try:
         old = {v: parse_time(t) for v, t in json.loads(found[1]).items()} if found else {}
-        past = {v: min(t, at) for v, t in old.items()}
+        recent = at - old.pop('checked', at - 2 * PAUSE) <= PAUSE
+        past = {v: min(t, at) for v, t in old.items()} if recent else {}
     except (TypeError, ValueError, AttributeError):
         past = {}
     return {v: past.get(v, at) for v, r in failing(verdict).items()
             if r['hosted'] or (r.get('unrecorded') is None and v in past)}
 
 
-def with_since(body, since):
-    """The body with these times as its last, hidden line."""
-    times = json.dumps({v: t.isoformat(timespec='seconds') for v, t in since.items()}, sort_keys=True)
+def with_since(body, since, at):
+    """The body with these times, and the time of this check, as its last, hidden line."""
+    times = json.dumps({v: t.isoformat(timespec='seconds') for v, t in {**since, 'checked': at}.items()}, sort_keys=True)
     return SINCE.sub('', body) + f'\n\n<!-- failing since: {times} -->'
 
 
@@ -158,7 +164,7 @@ def text(verdict, suspend, run_url, failed=False):
         lines.append('Asked Pages for a removal-only deploy of ' + ', '.join(suspend) + '. Source files stay on '
                      'their releases. Record the suspension in release/suspended.json by pull request.')
     lines.append('Follow the incident procedure in the licence compliance document. '
-                 'The check runs hourly while this issue is open.')
+                 'The check runs every few hours while this issue is open.')
     body = '\n'.join(lines)
     return body if len(body) <= LIMIT else body[:LIMIT] + '\n\n(cut short)'
 
@@ -195,9 +201,9 @@ def report(verdict, env, read=None, write=None):
         raise failed or unread
     body = text(verdict, suspend, run_url, failed is not None)
     if action == 'open':
-        write('issues', 'POST', dict(title=TITLE, body=with_since(body, since)))
+        write('issues', 'POST', dict(title=TITLE, body=with_since(body, since, at)))
     elif action == 'comment':
-        write(f"issues/{issue['number']}", 'PATCH', dict(body=with_since(issue.get('body') or '', since)))
+        write(f"issues/{issue['number']}", 'PATCH', dict(body=with_since(issue.get('body') or '', since, at)))
         write(f"issues/{issue['number']}/comments", 'POST', dict(body=body))
     elif action == 'close':
         write(f"issues/{issue['number']}/comments", 'POST',

@@ -222,10 +222,11 @@ the contract's table, and every action is pinned by commit.
   hand with versions to take down for a removal-only deploy. Never run an
   old Pages run again: a deploy of an older `main` stops
   (`tools/release/README.md`, "Take a version down").
-- [Hosting check](.github/workflows/weekly.yml) runs weekly, and hourly
-  while its issue is open. A definite failure of a hosted version, or 24
-  hours of transient failures, starts a removal-only deploy. A second
-  issue stays open until every suspension on the site is recorded.
+- [Hosting check](.github/workflows/weekly.yml) runs weekly, and every
+  4 to 8 hours while its issue is open. A definite failure of a hosted
+  version, or 24 hours of transient failures, starts a removal-only
+  deploy. A second issue stays open until every suspension on the site is
+  recorded.
   `watch.py` opens, updates and closes both.
 
 Record a removal-only suspension in `suspended.json` by pull request.
