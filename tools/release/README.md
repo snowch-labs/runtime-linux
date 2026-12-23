@@ -168,12 +168,20 @@ yet. Its state is still `retired`, because released frames know only
 hosted, retired and suspended.
 
 The hosting check asks when the last check on this repository's own `main`
-gave a result, so a late or missing scheduled run is made up for by the
-next hourly one. Passing faults take a version down only after 24 hours of
-failed checks of that version, one after the other. The issue's body keeps
-since when, in a hidden last line. Leave that line as it is: without it, the
-hours start again. A suspension that is not recorded has an issue of its own,
-"Record a suspension".
+was done, so a late or missing scheduled run is made up for by the next
+one. A check is done when its report has ended too. It asks for a run each
+hour, and GitHub starts one every 4 to 8 hours. Passing faults take a
+version down only after 24 hours of failed checks of that version, one
+after the other. The issue's body keeps since when, in a hidden last line.
+Leave that line as it is: without it, the hours start again. They also
+start again when no check ran for 12 hours. When the check closes the
+issue, it removes the line. The check asks for a takedown before it writes
+anything, so a fault with the issues cannot stop one after a definite
+failure. When GitHub refuses a read or a write, the report tries again for
+about a minute. To check again, start a new run. Do not run an old report
+again. When two such issues are open, the check goes on with the oldest,
+and a check that passes closes both. A suspension that is not recorded has
+an issue of its own, "Record a suspension".
 
 ## The reviewed capture
 

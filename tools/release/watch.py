@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Act on the weekly hosting check (contract sections 4 and 6).
 
-The check runs weekly. While its issue is open, it runs hourly. On a
+The check runs weekly. While its issue is open, it runs as often as GitHub
+starts it: asked for each hour, seen every 4 to 8 hours. On a
 definite failure of a hosted version, it asks Pages for a removal-only
 deploy at once. On transient failures of a hosted version that last 24
 hours, it does the same. The hours count for each version by itself, from the
@@ -16,8 +17,8 @@ A second issue asks for the pull request that records a suspension. It is open
 while the site shows one that is not recorded.
 
 Commands:
-  gate     decide whether this hourly run checks: on dispatch, while the issue is open, or when no check
-           has given a result since the last weekly time
+  gate     decide whether this run checks: on dispatch, while the issue is open, or when no check
+           has been done since the last weekly time. A check is done when its report has ended
   report VERDICT  open, update or close the issue, and dispatch the removal-only deploy when needed
 """
 import datetime
@@ -25,9 +26,9 @@ import json
 import os
 import re
 import sys
+import time
 
 import common
-from common import require
 import hosting
 import pipeline
 
@@ -36,8 +37,14 @@ RECORD = 'Record a suspension'
 # Wednesday 10:00 UTC. weekly.yml is due at minute 23 of every hour. GitHub starts
 # scheduled runs late, or leaves one out, so the time of a run decides nothing by itself.
 WEEKDAY, HOUR = 2, 10
-RESULT = 'verdict'  # the artifact of a check that gave a result
+RESULT = 'verdict'  # the artifact with the result of a check, for its report
+DONE = 'checked'    # the artifact of a check whose report has ended too
+WAITS = 5, 15, 45   # seconds before each new try when GitHub refuses a read or a write
 TRANSIENT_LIMIT = datetime.timedelta(hours=24)
+# After a longer pause than this between two checks, nobody knows what was in between. weekly.yml asks for
+# a run each hour, but GitHub leaves most of them out: the gaps seen are 4 to 8 hours. So it must be well
+# above those, or a version that keeps failing never comes down, and below TRANSIENT_LIMIT.
+PAUSE = datetime.timedelta(hours=12)
 PAGES = 'pages.yml'
 LIMIT = 60000
 SINCE = re.compile(r'\n*<!-- failing since: (.*) -->\s*\Z')
@@ -51,22 +58,40 @@ def parse_time(value):
     return datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
 
 
-def open_issue(read, title=TITLE):
-    """The open issue with this title that the check opened, or None."""
+def again(call):
+    """The same call, tried again when it fails. A write that did arrive can then be there twice, which does no harm."""
+    def tried(*args):
+        for wait in WAITS:
+            try:
+                return call(*args)
+            except Exception as error:
+                print(f'::warning::Trying again in {wait} seconds: {error}')
+                time.sleep(wait)
+        return call(*args)
+    return tried
+
+
+def open_issues(read, title=TITLE):
+    """The open issues with this title that the check opened, the oldest first.
+
+    The check goes on with the oldest. A second one, for example one that somebody opened again, must
+    not stop it. When all is well, all of them close.
+    """
     rows = read('issues?state=open&creator=' + pipeline.BOT.replace('[bot]', '%5Bbot%5D') + '&per_page=100')
     found = [r for r in rows if r['title'] == title and 'pull_request' not in r]
-    require(len(found) <= 1, f'More than one open issue called {title}. Close all but the oldest.')
-    return found[0] if found else None
+    if len(found) > 1:
+        print(f'::warning::More than one open issue called {title}. Close all but the oldest.')
+    return sorted(found, key=lambda r: r['number'])
 
 
-def last_result(read):
-    """When the last check on main gave a result, or None when none is known."""
-    rows = read(f'actions/artifacts?name={RESULT}&per_page=100')['artifacts']
+def last_done(read):
+    """When the last check on main was done, or None when none is known."""
+    rows = read(f'actions/artifacts?name={DONE}&per_page=100')['artifacts']
     # A fork's pull request can make a file of any name, and its branch can be called main too.
     ours = {'head_branch': 'main', 'repository_id': int(pipeline.REPOSITORY_ID),
             'head_repository_id': int(pipeline.REPOSITORY_ID)}
     times = [parse_time(r['created_at']) for r in rows
-             if r['name'] == RESULT and ours.items() <= (r.get('workflow_run') or {}).items()]
+             if r['name'] == DONE and ours.items() <= (r.get('workflow_run') or {}).items()]
     return max(times, default=None)
 
 
@@ -76,9 +101,9 @@ def due(at):
     return slot if slot <= at else slot - datetime.timedelta(days=7)
 
 
-def gate(event, issue, last, at):
-    """last: when the last check gave a result."""
-    if event == 'workflow_dispatch' or issue is not None:
+def gate(event, issues, last, at):
+    """last: when the last check was done."""
+    if event == 'workflow_dispatch' or issues:
         return True
     return last is None or last < due(at)
 
@@ -100,21 +125,22 @@ def failing_since(verdict, issue, at):
     The times come from the hidden line in the issue's body. A version that passed has none there.
     A line that is missing or cannot be read counts as from now: that can only make the wait longer.
     A check that could not read the live status.json does not know what is hosted. It keeps the times
-    that are there and adds none.
+    that are there and adds none. After a pause in the checks the hours start again.
     """
     found = SINCE.search((issue or {}).get('body') or '')
     try:
         old = {v: parse_time(t) for v, t in json.loads(found[1]).items()} if found else {}
-        past = {v: min(t, at) for v, t in old.items()}
+        recent = at - old.pop('checked', at - 2 * PAUSE) <= PAUSE
+        past = {v: min(t, at) for v, t in old.items()} if recent else {}
     except (TypeError, ValueError, AttributeError):
         past = {}
     return {v: past.get(v, at) for v, r in failing(verdict).items()
             if r['hosted'] or (r.get('unrecorded') is None and v in past)}
 
 
-def with_since(body, since):
-    """The body with these times as its last, hidden line."""
-    times = json.dumps({v: t.isoformat(timespec='seconds') for v, t in since.items()}, sort_keys=True)
+def with_since(body, since, at):
+    """The body with these times, and the time of this check, as its last, hidden line."""
+    times = json.dumps({v: t.isoformat(timespec='seconds') for v, t in {**since, 'checked': at}.items()}, sort_keys=True)
     return SINCE.sub('', body) + f'\n\n<!-- failing since: {times} -->'
 
 
@@ -129,15 +155,15 @@ def decide(verdict, issue, at):
     return ('comment' if issue else 'open'), suspend
 
 
-def decide_record(verdict, issue):
+def decide_record(verdict, issues):
     """What to do with the issue that asks for the record: none, open or close."""
     left = unrecorded(verdict)
-    if left is None or bool(left) == bool(issue):
+    if left is None or bool(left) == bool(issues):
         return 'none'
     return 'open' if left else 'close'
 
 
-def text(verdict, suspend, run_url):
+def text(verdict, suspend, run_url, failed=False):
     lines = [f'The hosting check in {run_url} found problems.', '']
     for v, r in failing(verdict).items():
         lines.append(f"### {v} ({'hosted' if r['hosted'] else 'not hosted'})")
@@ -147,11 +173,14 @@ def text(verdict, suspend, run_url):
         if extra > 0:
             lines.append(f'- {extra} more in the run log')
         lines.append('')
-    if suspend:
+    if suspend and failed:
+        lines.append('**Perhaps still served.** The request to take down ' + ', '.join(suspend) + ' failed. The next '
+                     'check asks again. To do it now, run the workflow Pages by hand with these versions.')
+    elif suspend:
         lines.append('Asked Pages for a removal-only deploy of ' + ', '.join(suspend) + '. Source files stay on '
                      'their releases. Record the suspension in release/suspended.json by pull request.')
     lines.append('Follow the incident procedure in the licence compliance document. '
-                 'The check runs hourly while this issue is open.')
+                 'The check runs every few hours while this issue is open.')
     body = '\n'.join(lines)
     return body if len(body) <= LIMIT else body[:LIMIT] + '\n\n(cut short)'
 
@@ -162,33 +191,55 @@ def record_text(verdict, run_url):
             'leaves it out.\n\nThe first check after that closes this issue. The check runs weekly, and you can start it by hand.')
 
 
+def close(write, issues, words):
+    """Close them all, each without the hidden line: somebody may open it again by hand. The comment
+    comes last, so that a refused comment cannot leave the old times there."""
+    for issue in issues:
+        write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed',
+                                                         body=SINCE.sub('', issue.get('body') or '')))
+        write(f"issues/{issue['number']}/comments", 'POST', dict(body=words))
+
+
 def report(verdict, env, read=None, write=None):
-    read = read or (lambda p: pipeline.api(p))
-    write = write or pipeline.api
-    issue = open_issue(read)
+    read, write = again(read or pipeline.api), again(write or pipeline.api)
+    # Without the issue nobody knows how long a version has failed. A definite failure needs no such time.
+    issues, unread = [], None
+    try:
+        issues = open_issues(read)
+    except Exception as error:
+        unread = error
+    issue = issues[0] if issues else None
     at = now()
     action, suspend = decide(verdict, issue, at)
     since = failing_since(verdict, issue, at)
     run_url = f"https://github.com/{pipeline.REPO}/actions/runs/{env['GITHUB_RUN_ID']}"
+    # The takedown comes first: nothing below may stop or delay it. When asking fails, the issue must
+    # still say what is wrong, and then the run fails.
+    failed = None
+    if suspend:
+        try:
+            write(f'actions/workflows/{PAGES}/dispatches', 'POST', dict(ref='main', inputs=dict(suspend=' '.join(suspend))))
+        except Exception as error:
+            failed = error
+    if unread:
+        # Perhaps there is an issue already, so do not open another.
+        raise failed or unread
+    body = text(verdict, suspend, run_url, failed is not None)
     if action == 'open':
-        write('issues', 'POST', dict(title=TITLE, body=with_since(text(verdict, suspend, run_url), since)))
+        write('issues', 'POST', dict(title=TITLE, body=with_since(body, since, at)))
     elif action == 'comment':
-        write(f"issues/{issue['number']}", 'PATCH', dict(body=with_since(issue.get('body') or '', since)))
-        write(f"issues/{issue['number']}/comments", 'POST', dict(body=text(verdict, suspend, run_url)))
+        write(f"issues/{issue['number']}", 'PATCH', dict(body=with_since(issue.get('body') or '', since, at)))
+        write(f"issues/{issue['number']}/comments", 'POST', dict(body=body))
     elif action == 'close':
-        write(f"issues/{issue['number']}/comments", 'POST',
-              dict(body=f'The hosting check in {run_url} passed. Closing. The weekly schedule resumes.'))
-        write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed'))
-    issue = open_issue(read, RECORD)
-    record = decide_record(verdict, issue)
+        close(write, issues, f'The hosting check in {run_url} passed. Closed. The weekly schedule resumes.')
+    if failed:
+        raise failed
+    issues = open_issues(read, RECORD)
+    record = decide_record(verdict, issues)
     if record == 'open':
         write('issues', 'POST', dict(title=RECORD, body=record_text(verdict, run_url)))
     elif record == 'close':
-        write(f"issues/{issue['number']}/comments", 'POST',
-              dict(body=f'The hosting check in {run_url} found every suspension recorded. Closing.'))
-        write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed'))
-    if suspend:
-        write(f'actions/workflows/{PAGES}/dispatches', 'POST', dict(ref='main', inputs=dict(suspend=' '.join(suspend))))
+        close(write, issues, f'The hosting check in {run_url} found every suspension recorded. Closed.')
     print('Issue action', action, '. Suspend', suspend or 'nothing')
     return action, suspend
 
@@ -204,8 +255,8 @@ if __name__ == '__main__':
     a = sys.argv[1:]
     env = os.environ
     if a == ['gate']:
-        read = (lambda p: pipeline.api(p))
-        run = gate(env['GITHUB_EVENT_NAME'], open_issue(read), last_result(read), now())
+        read = again(pipeline.api)
+        run = gate(env['GITHUB_EVENT_NAME'], open_issues(read), last_done(read), now())
         pipeline.emit(env, dict(run=str(run).lower()))
         print('Run the check:', run)
     elif a[:1] == ['report'] and len(a) == 2:
