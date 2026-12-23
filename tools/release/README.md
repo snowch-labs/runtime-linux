@@ -177,7 +177,8 @@ start again when no check ran for 12 hours. When the check closes the
 issue, it removes the line. The check asks for a takedown before it writes
 anything, so a fault with the issues cannot stop one after a definite
 failure. When GitHub refuses a read or a write, the report tries again for
-about a minute. When two such issues are open, it goes on with the oldest,
+about a minute. To check again, start a new run. Do not run an old report
+again. When two such issues are open, the check goes on with the oldest,
 and a check that passes closes both. A suspension that is not recorded has
 an issue of its own, "Record a suspension".
 
