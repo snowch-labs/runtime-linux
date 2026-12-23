@@ -1306,7 +1306,7 @@ class Watch(unittest.TestCase):
                 if path == 'issues':
                     issue = {'number': 3, 'title': fields['title'], 'body': fields['body']}
                 elif path == 'issues/3':
-                    issue = {**issue, **fields} if 'body' in fields else None
+                    issue = None if fields.get('state') == 'closed' else {**issue, **fields}
             with mock.patch.object(watch, 'now', lambda: at):
                 return watch.report({**self.verdict(), **rows}, {'GITHUB_RUN_ID': '7'}, read=lambda p: [issue] if issue else [],
                                     write=write)[1]
@@ -1331,15 +1331,86 @@ class Watch(unittest.TestCase):
         action, suspend = watch.report(verdict, {'GITHUB_RUN_ID': '5'}, read=lambda p: [],
                                        write=lambda *a: calls.append(a))
         self.assertEqual((action, suspend), ('open', ['v0.2.0-rc.1']))
-        self.assertEqual(calls[0][:2], ('issues', 'POST'))
-        self.assertIn('removal-only deploy of v0.2.0-rc.1', calls[0][2]['body'])
-        self.assertEqual(calls[1], ('actions/workflows/pages.yml/dispatches', 'POST',
-                                    {'ref': 'main', 'inputs': {'suspend': 'v0.2.0-rc.1'}}))
+        self.assertEqual(calls[0], ('actions/workflows/pages.yml/dispatches', 'POST',
+                                    {'ref': 'main', 'inputs': {'suspend': 'v0.2.0-rc.1'}}), 'first of all')
+        self.assertEqual(calls[1][:2], ('issues', 'POST'))
+        self.assertIn('Asked Pages for a removal-only deploy of v0.2.0-rc.1', calls[1][2]['body'])
         calls.clear()
         issue = {'number': 3, 'title': watch.TITLE, 'created_at': '2027-01-01T00:00:00Z'}
         verdict['v0.2.0-rc.1']['definite'] = []
         watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
         self.assertEqual([c[:2] for c in calls], [('issues/3/comments', 'POST'), ('issues/3', 'PATCH')])
+
+    def test_a_closed_issue_that_is_opened_again_starts_the_hours_again(self):
+        calls = []
+        issue = {'number': 3, 'title': watch.TITLE, 'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT})}
+        watch.report(self.verdict(), {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
+        self.assertEqual(calls[1], ('issues/3', 'PATCH', {'state': 'closed', 'state_reason': 'completed', 'body': 'Problems.'}))
+
+    def test_a_fault_with_the_record_does_not_stop_a_takedown(self):
+        calls = []
+        verdict = self.verdict(v0_2_0_rc_1=dict(definite=['wrong bytes']))
+        answers = [[]]
+
+        def read(path):
+            if not answers:
+                raise OSError('no answer')
+            return answers.pop()
+        with self.assertRaisesRegex(OSError, 'no answer'):
+            watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=read, write=lambda *a: calls.append(a))
+        self.assertEqual(calls[0][0], 'actions/workflows/pages.yml/dispatches')
+
+    def test_issues_that_cannot_be_read_do_not_stop_a_takedown(self):
+        def unread(path):
+            raise OSError('no answer')
+        for fault, asked in ('definite', ['v0.2.0-rc.1']), ('transient', []):
+            for refused in (False, True):
+                calls = []
+
+                def write(path, method, fields):
+                    calls.append((path, fields['inputs']['suspend']))
+                    if refused:
+                        raise OSError('refused')
+                verdict = self.verdict(v0_2_0_rc_1={fault: ['wrong bytes']})
+                with self.assertRaisesRegex(OSError, 'refused' if refused and asked else 'no answer'):
+                    watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=unread, write=write)
+                # Nothing else is written: an issue may be open already.
+                self.assertEqual(calls, [('actions/workflows/pages.yml/dispatches', v) for v in asked])
+
+    def test_two_open_issues_do_not_stop_a_takedown(self):
+        day = watch.datetime.timedelta(hours=24)
+        old = {'number': 3, 'title': watch.TITLE, 'body': watch.with_since('Problems.', {'v0.2.0-rc.1': self.AT - day})}
+        both = [{'number': 5, 'title': watch.TITLE, 'body': 'Opened again.'}, old]
+        calls, said = [], io.StringIO()
+        slow = self.verdict(v0_2_0_rc_1=dict(transient=['503']))
+        with mock.patch.object(watch, 'now', lambda: self.AT), contextlib.redirect_stdout(said):
+            watch.report(slow, {'GITHUB_RUN_ID': '6'}, read=lambda p: both, write=lambda *a: calls.append(a))
+        self.assertEqual([c[0] for c in calls], ['actions/workflows/pages.yml/dispatches', 'issues/3', 'issues/3/comments'])
+        self.assertIn('::warning::More than one open issue called Hosting check failed. Close all but the oldest.', said.getvalue())
+        # All is well: one closes now, and the other in the next check.
+        for left, number in ((both, 3), (both[:1], 5)):
+            calls.clear()
+            watch.report(self.verdict(), {'GITHUB_RUN_ID': '7'}, read=lambda p: left, write=lambda *a: calls.append(a))
+            self.assertEqual([c[0] for c in calls], [f'issues/{number}/comments', f'issues/{number}'])
+
+    def test_a_refused_write_does_not_stop_a_takedown_nor_the_report_of_it(self):
+        verdict = self.verdict(v0_2_0_rc_1=dict(definite=['wrong bytes']))
+        issue = {'number': 3, 'title': watch.TITLE, 'body': 'Problems.'}
+        for issues in ([], [issue]):
+            for refuse in ('actions/', 'issues'):
+                calls = []
+
+                def write(path, method, fields):
+                    calls.append((path, fields))
+                    if path.startswith(refuse):
+                        raise OSError('refused')
+                with self.assertRaisesRegex(OSError, 'refused'):
+                    watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: issues, write=write)
+                self.assertEqual(calls[0][0], 'actions/workflows/pages.yml/dispatches')
+                if refuse == 'actions/':       # the issue says so
+                    self.assertEqual([c[0] for c in calls[1:]], ['issues/3', 'issues/3/comments'] if issues else ['issues'])
+                    self.assertIn('**Perhaps still served.** The request to take down v0.2.0-rc.1 failed.', calls[-1][1]['body'])
+                    self.assertNotIn('Asked Pages', calls[-1][1]['body'])
 
 
 class Workflows(unittest.TestCase):
@@ -1371,7 +1442,9 @@ class Workflows(unittest.TestCase):
             job = text[text.index(f'\n  {start}:\n'):text.index(f'\n  {end}:\n')]
             self.assertIn('\n      actions: read\n', job, start)
             self.assertIn('\n      contents: read\n', job, start)
-        self.assertIn('\n          name: ' + watch.RESULT + '\n', weekly)
+        # The report finds the result only when both steps give it this name.
+        self.assertEqual(re.findall(r'uses: actions/(up|down)load-artifact@.*\n(?:        .*\n)*?          name: (.*)\n', weekly),
+                         [('up', watch.RESULT), ('down', watch.RESULT)])
 
 
 if __name__ == '__main__':
