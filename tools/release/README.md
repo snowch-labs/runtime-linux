@@ -125,6 +125,55 @@ and `{{snapshot_run}}`, `{{snapshot_url}}` and `{{snapshot_sha256}}` from
 `expect.snapshot`.
 The notes must keep both warnings.
 
+## Take a version down
+
+Run `pages.yml` by hand and name the version. Only the site changes: the
+release and its source stay. See that the run ends green. If it is red or
+cancelled, start a new run. Then record the takedown in
+`release/suspended.json` by pull request, before you merge anything else.
+
+A takedown only takes down. It serves what the site serves at that time,
+without the versions you name. A change of `hosted.json` that is merged but
+not deployed yet waits for its own deploy, which asks the consumers and
+checks every source file.
+
+Pages can serve an old `status.json` for 10 to 15 minutes. So a deploy
+also reads which takedowns GitHub lists for the last 30 minutes, from the
+names of their runs. It looks at those, at the live site and at the head
+of `main` when it plans, after the build, and right before it goes live.
+It stops, red, when `main` has moved on or when it would bring a version
+back. That is meant: do not run it again. A takedown goes on when `main`
+moves while it runs, unless a pull request changed meanwhile what else is
+to be served, or another deploy changed the site. Then it stops too: start
+a new one. An old one cannot be run again. If you take a version down within
+15 minutes of another deploy, look at the site afterwards: Pages may still
+have told the takedown what it served before.
+
+A new head of `main` is deployed only after its Checks and Release runs
+pass. If one of them hangs or is red, a deploy that you need waits, and
+nothing tries again by itself: run that one again, or fix `main`. A
+takedown by hand works meanwhile.
+
+One gap is left. A deploy that finishes its site at the very moment a
+takedown starts can still cancel the takedown's waiting job. The takedown
+then ends as cancelled, never green.
+
+To bring a version back, take it out of `suspended.json` by pull request,
+an hour or more after the takedown.
+
+A version that is published but not in `hosted.json` yet has
+`pending: true` in `status.json`, and the site says that it is not hosted
+yet. Its state is still `retired`, because released frames know only
+hosted, retired and suspended.
+
+The hosting check asks when the last check on this repository's own `main`
+gave a result, so a late or missing scheduled run is made up for by the
+next hourly one. Passing faults take a version down only after 24 hours of
+failed checks of that version, one after the other. The issue's body keeps
+since when, in a hidden last line. Leave that line as it is: without it, the
+hours start again. A suspension that is not recorded has an issue of its own,
+"Record a suspension".
+
 ## The reviewed capture
 
 For v0.2.0-rc.2 the licensing review passed run 50853992674 of the

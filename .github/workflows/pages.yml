@@ -1,4 +1,6 @@
 name: Pages
+# hosting.py reads what was taken down from this name. Keep the versions in it.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Take down {0}', inputs.suspend) || 'Pages' }}
 # Deploys the versions release/hosted.json lists and suspended.json does not,
 # each from its own published release, after the Release run for the same
 # commit passed. A deploy replaces the whole site: a retired version's binary
@@ -34,6 +36,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
       changed: ${{ steps.plan.outputs.changed }}
@@ -54,11 +57,13 @@ jobs:
     if: needs.plan.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # A takedown has a queue of its own here: a newer deploy that waits cancels an older one that waits.
     concurrency:
-      group: pages-site
+      group: pages-site-${{ github.event_name }}
       cancel-in-progress: false
     permissions:
       contents: read
+      actions: read
       attestations: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -81,10 +86,12 @@ jobs:
           path: ${{ runner.temp }}/site/runtime-linux
 
   deploy:
-    needs: site
+    needs: [plan, site]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
+      actions: read
       pages: write
       id-token: write
     concurrency:
@@ -94,6 +101,19 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # This job can wait behind a takedown, or be run again by itself. So look here too, right before the deploy.
+      - name: Check that the plan still holds
+        run: |
+          set -euo pipefail
+          printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          python3 -B tools/release/hosting.py look "$RUNNER_TEMP/plan.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.outputs.plan }}
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 

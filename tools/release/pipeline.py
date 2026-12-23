@@ -627,6 +627,10 @@ def recheck(env, read, m, row, root=ROOT):
         inv.check(data, (Path(tmp)/'SHA256SUMS').read_text(), s=SITE)
         rows = {r['url'].rsplit('/', 1)[1]: [r['size'], r['sha256']] for r in data['files'] if 'url' in r}
         require(all(c.get(n) == p for n, p in rows.items()), 'A source file on the release differs from the inventory')
+        # Allowed, because a corrected source file is published beside a wrong one. But somebody should look.
+        more = sorted(set(c) - set(rows) - {'inventory.json', 'SHA256SUMS', archive.name(SITE, v)})
+        if more:
+            print(f'::warning::{tag} holds files that its build did not make: {", ".join(more)}', flush=True)
     verdict(anonymous(v, c))
     print('Verified', tag, 'again', flush=True)
 

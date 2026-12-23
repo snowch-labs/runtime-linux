@@ -219,11 +219,14 @@ the contract's table, and every action is pinned by commit.
   `suspended.json` does not, from its own release, after checking every
   source file. It writes `status.json` and `index.html` at the root, then
   checks the decoded bytes of every row for up to 15 minutes. Run it by
-  hand with versions to take down for a removal-only deploy.
+  hand with versions to take down for a removal-only deploy. Never run an
+  old Pages run again: a deploy of an older `main` stops
+  (`tools/release/README.md`, "Take a version down").
 - [Hosting check](.github/workflows/weekly.yml) runs weekly, and hourly
   while its issue is open. A definite failure of a hosted version, or 24
-  hours of transient failures, starts a removal-only deploy.
-  `watch.py` opens, updates and closes the issue.
+  hours of transient failures, starts a removal-only deploy. A second
+  issue stays open until every suspension on the site is recorded.
+  `watch.py` opens, updates and closes both.
 
 Record a removal-only suspension in `suspended.json` by pull request.
 Only that pull request, or one that clears it, changes what a normal
