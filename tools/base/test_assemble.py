@@ -256,7 +256,7 @@ class Assemble(Fixture):
         report = assemble.assemble(out, self.cache, open_url=self.serve())
         self.assertEqual(sorted(p.name for p in self.cache.iterdir()), sorted([assemble.BUNDLE, assemble.PAIRED, *self.package]))
         self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.iterdir()), ['disk-source', 'release', 'site'])
-        self.assertTrue((out/'site/v0.2.0-rc.4/SHA256SUMS').is_file())
+        self.assertTrue((out/'site/v0.2.0-rc.5/SHA256SUMS').is_file())
         self.assertEqual(report['source']['name'], disk.SOURCE_NAME)
         self.assertEqual([p.name for p in (out/'release').iterdir()], [disk.SOURCE_NAME])
         self.assertEqual({p.name for p in (out/'disk-source').iterdir()}, set(disk.SOURCES))

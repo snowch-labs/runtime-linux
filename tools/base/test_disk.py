@@ -106,6 +106,31 @@ class Blocks(Temp):
                                   '/c-dev.json': {'bytes': (site/'c-dev.json').stat().st_size,
                                                   'sha256': sha((site/'c-dev.json').read_bytes())}})
 
+    def test_a_disk_of_your_own_and_the_file_that_the_loader_reads(self):
+        """SOURCE-README.md, "Put in a library of your own": every checksum follows, and no snapshot is named."""
+        runtime, root = self.root/'runtime', self.root/'root'
+        (runtime/'c-dev').mkdir(parents=True)
+        (root/'usr').mkdir(parents=True)
+        (runtime/'c-dev/0.bin').write_bytes(b'old')
+        (runtime/'c-dev.json').write_text(json.dumps({'chunk': 4, 'c-dev': {}}))
+        (runtime/'loader.mjs').write_bytes(b'loader')
+        (runtime/'profile-data.mjs').write_text('export const inventory={},packs={};\nexport const hosted="snapshot";\n')
+        with self.assertRaisesRegex(ValueError, 'RUNTIME is a version folder'):
+            disk.put(runtime, root)
+        (runtime/'profiles.mjs').write_text('const inventory = {"/v86.wasm": {"sha256": "kept"}};\n'
+                                            'const packs = {"boot":[],"gcc":[]};\n')
+        with mock.patch.object(disk, 'write_image', lambda folder, image: image.write_bytes(b'my disk')):
+            disk.put(runtime, root)
+        self.assertEqual([(runtime/f'c-dev/{i}.bin').read_bytes() for i in range(2)], [b'my d', b'isk'])
+        text = (runtime/'profile-data.mjs').read_text()
+        self.assertNotIn('hosted', text)
+        inventory, packs = text.removeprefix('export const inventory=').removesuffix(';').split(',packs=')
+        self.assertEqual(json.loads(packs), {'boot': [], 'gcc': []})
+        profile = (runtime/'c-dev.json').read_bytes()
+        self.assertEqual(json.loads(inventory), {
+            '/v86.wasm': {'sha256': 'kept'}, '/loader.mjs': {'sha256': sha(b'loader')},
+            '/c-dev.json': {'bytes': len(profile), 'sha256': sha(profile)}})
+
     def test_only_the_row_of_the_package_changes(self):
         other = {'package': 'libc6', 'disk': 'base', 'version': '2'}
         row = {'package': 'libexpat1', 'disk': 'c-dev', 'version': '1', 'sha256': 'x', 'descriptor': 'y', 'notice': 'n'}
