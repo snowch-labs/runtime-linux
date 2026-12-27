@@ -19,21 +19,21 @@ POLICY = {
     'about': 'test',
     'notices': ['index.html', 'SHA256SUMS', 'LICENSE', 'licences/**', 'notices/**'],
     'sources': {
-        'complete-corresponding-source.tar.gz': {
+        'linux-base-source.tar': {
             'title': 'Base', 'carried': {'from': 'test', 'size': len(BASE_SOURCE),
                                          'sha256': hashlib.sha256(BASE_SOURCE).hexdigest()}},
-        'supplement-source.tar': {'title': 'Supplement', 'requires': 'complete-corresponding-source.tar.gz'},
-        'supplement-README.md': {'title': 'Supplement steps', 'requires': 'complete-corresponding-source.tar.gz'},
+        'supplement-source.tar': {'title': 'Supplement', 'requires': 'linux-base-source.tar'},
+        'supplement-README.md': {'title': 'Supplement steps', 'requires': 'linux-base-source.tar'},
         'runtime-linux-source.tar.gz': {'title': 'Repository'},
     },
     'components': [
         {'name': 'linux', 'title': 'Kernel <b>', 'statement': 'One patch & more', 'licences': ['GPL-2.0-only'],
          'files': ['linux.bin'], 'notices': ['licences/notices/linux'],
-         'source': ['complete-corresponding-source.tar.gz']},
+         'source': ['linux-base-source.tar']},
         {'name': 'guest', 'title': 'Guest', 'licences': ['GPL-2.0-only', 'MIT'],
          'files': ['base/*.bin', 'base.json'], 'optional': ['c-dev/*.bin', 'c-dev.json', 'packs/*.gz'],
          'notices': ['licences/notices/*'],
-         'source': ['complete-corresponding-source.tar.gz']},
+         'source': ['linux-base-source.tar']},
         {'name': 'modules', 'title': 'Modules', 'licences': ['MIT'],
          'files': ['loader.mjs', 'runtime.mjs', 'profile-data.mjs'], 'optional': ['sw.js', 'frame.html', 'frame.mjs', 'offline-manifest.json'],
          'notices': ['LICENSE'], 'source': ['runtime-linux-source.tar.gz']},
@@ -133,7 +133,7 @@ def tree(root, state=STATE, address=None):
 def sources(root):
     """The four source files, as make.py writes them, without running git."""
     root = Path(root)
-    write(root, {'complete-corresponding-source.tar.gz': BASE_SOURCE, 'supplement-source.tar': b'supp tar',
+    write(root, {'linux-base-source.tar': BASE_SOURCE, 'supplement-source.tar': b'supp tar',
                  'supplement-README.md': b'# steps\n', 'runtime-linux-source.tar.gz': b'repo tar'})
     return root
 

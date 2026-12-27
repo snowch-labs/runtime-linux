@@ -24,10 +24,11 @@ import urllib.parse
 import urllib.request
 
 # GitHub answers a release download with one redirect to a signed URL on
-# one of its asset hosts (spike test 5). Debian serves the supplement inputs.
+# one of its asset hosts (spike test 5). Debian serves the supplement inputs and
+# the newer guest package.
 HOSTS = frozenset({
     'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com',
-    'deb.debian.org',
+    'deb.debian.org', 'security.debian.org', 'snapshot.debian.org',
 })
 ATTEMPTS = 3
 WAIT = 15

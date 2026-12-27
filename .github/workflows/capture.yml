@@ -83,6 +83,8 @@ jobs:
           node-version: '24'
       - name: Install the locked browser driver
         run: npm ci --prefix tools/capture --ignore-scripts --no-audit --no-fund
+      - name: Install the tool that writes the guest disk
+        run: sudo apt-get install -y -q squashfs-tools=1:4.6.1-1build1
       - name: Assemble the base tree from the release files
         run: |
           set -euo pipefail
@@ -97,6 +99,8 @@ jobs:
           python3 -I -B tools/supplement/source.py "$RUNNER_TEMP/supplement" "$RUNNER_TEMP/source" \
             | tee "$RUNNER_TEMP/source.json"
           (cd "$RUNNER_TEMP/source" && sha256sum --strict -c "$GITHUB_WORKSPACE/tools/supplement/source.sha256")
+          # The source of the guest package that is newer than the rc.4 base source.
+          cp -- "$RUNNER_TEMP"/base/disk-source/* "$RUNNER_TEMP/source/"
       # The source goes up first. If this upload fails, nothing is captured,
       # so no snapshot is ever uploaded without its source beside it.
       - name: Upload the supplement source file
@@ -191,7 +195,8 @@ jobs:
                 const s = require(process.argv[1]).digest.sources;
                 const n = (x) => x.toLocaleString("en");
                 console.log(`- Supplement: [${s.supplement.artifact}](${s.supplement.url}), \`${s.supplement.file}\`, ${n(s.supplement.bytes)} bytes, SHA-256 \`${s.supplement.sha256}\`, with \`${s.supplement.readme}\`.`);
-                console.log(`- Base: [${s.base.name}](${s.base.url}), ${n(s.base.bytes)} bytes, SHA-256 \`${s.base.sha256}\`, from [rc.4](${s.base.release}). A release will carry it gzipped as \`${s.base_release_file.name}\` (${n(s.base_release_file.bytes)} bytes, SHA-256 \`${s.base_release_file.sha256}\`).`);
+                console.log(`- Base: [${s.base.name}](${s.base.url}), ${n(s.base.bytes)} bytes, SHA-256 \`${s.base.sha256}\`, from [rc.4](${s.base.release}). A release will carry it gzipped, with the newer guest package\u0027s source, in \`${s.base_release_file.name}\` (${n(s.base_release_file.bytes)} bytes, SHA-256 \`${s.base_release_file.sha256}\`).`);
+                console.log(`- Newer guest package, in the supplement artifact: ${s.disk.map((f) => `\`${f.name}\`, ${n(f.bytes)} bytes, SHA-256 \`${f.sha256}\``).join("; ")}.`);
                 console.log(`- This repository at the capture commit: [${s.repository.commit}](${s.repository.tree}), [archive](${s.repository.archive}).`);
                 console.log(`- rc.4 notices: [page](${s.notices.page}), [release notes](${s.notices.release}). Licence texts: [page](${s.licences.page}), and \`${s.licences.bundle.members.join("\`, \`")}\` in [${s.licences.bundle.name}](${s.licences.bundle.url}).`);
               ' "$RUNNER_TEMP/runtime/snapshot/capture.json" || true

@@ -98,10 +98,10 @@ class RealPolicy(unittest.TestCase):
         self.assertTrue(all(t in names for t in texts.values()))
         snapshot = next(c for c in rows if c['name'] == 'snapshot')
         self.assertEqual(snapshot['files'], ['prepared.gz'])
-        for name in ('complete-corresponding-source.tar.gz', 'supplement-source.tar', 'runtime-linux-source.tar.gz'):
+        for name in ('linux-base-source.tar', 'supplement-source.tar', 'runtime-linux-source.tar.gz'):
             self.assertIn(name, snapshot['source'])
-        self.assertEqual(p['sources']['complete-corresponding-source.tar.gz']['carried']['sha256'],
-                         'ad14eda8be42ba91b8c35626e9b8aba6dd160884ef2262201fd6e680023a7613')
+        self.assertEqual(p['sources']['linux-base-source.tar']['carried']['sha256'],
+                         '4a395c54d890f2df9505cb800d1ccf04098754efe5765bc00236e637334b77db')
 
     def test_supplement_rows(self):
         p, texts = inv.policy()
@@ -223,7 +223,7 @@ class Inventory(Temp):
 
     def test_carried_pin(self):
         tree, src = self.built()
-        (src/'complete-corresponding-source.tar.gz').write_bytes(b'other')
+        (src/'linux-base-source.tar').write_bytes(b'other')
         with self.assertRaisesRegex(ValueError, 'carried pin'):
             inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
 
@@ -280,7 +280,7 @@ class Inventory(Temp):
         (tree/'loader.mjs').write_bytes(b'// new loader\n')
         (src/'runtime-linux-source.tar.gz').write_bytes(b'repo tar at the new commit')
         later, _ = inv.build(tree, src, 'v0.2.0-rc.2', '2' * 40, fx.SITE, self.policy())
-        self.assertIn('complete-corresponding-source.tar.gz', inv.carried(later, earlier, fx.SITE))
+        self.assertIn('linux-base-source.tar', inv.carried(later, earlier, fx.SITE))
         # A changed base binary with the same base source is refused.
         (tree/'base/1.bin').write_bytes(b'changed')
         later, _ = inv.build(tree, src, 'v0.2.0-rc.2', '2' * 40, fx.SITE, self.policy())
@@ -347,7 +347,7 @@ class Notices(Temp):
     def test_source_links_sit_in_their_component_row(self):
         page, _ = self.render()
         row = re.search(r'<tr id="linux">(.*?)</tr>', page, re.S)[1]
-        self.assertIn('complete-corresponding-source.tar.gz', row)
+        self.assertIn('linux-base-source.tar', row)
         self.assertIn('linux.bin', row)
         self.assertIn('licences/notices/linux', row)
         supplement = re.search(r'<tr id="supplement">(.*?)</tr>', page, re.S)[1]
@@ -430,7 +430,7 @@ class Release(Temp):
 
     def run_make(self, **kw):
         tree = fx.tree(self.tmp/'tree', **kw)
-        base = self.tmp/'complete-corresponding-source.tar.gz'
+        base = self.tmp/'linux-base-source.tar'
         base.write_bytes(fx.BASE_SOURCE)
         commit = subprocess.check_output(['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD'], text=True).strip()
         out = self.tmp/'out'

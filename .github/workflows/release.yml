@@ -92,6 +92,8 @@ jobs:
       # git object by git object, against the ones the report names.
       - name: Check the snapshot again against the manifest pin
         run: python3 -B tools/release/pipeline.py snapshot "$RUNNER_TEMP/snapshot"
+      - name: Install the tool that writes the guest disk
+        run: sudo apt-get install -y -q squashfs-tools=1:4.6.1-1build1
       - name: Assemble the base tree and base source from the release files
         run: |
           set -euo pipefail
@@ -110,7 +112,7 @@ jobs:
       - name: Make the release files
         run: |
           python3 -B tools/release/make.py "$RUNNER_TEMP/sealed/runtime-linux/$VERSION" "$RUNNER_TEMP/supplement" \
-            "$RUNNER_TEMP/base/release/complete-corresponding-source.tar.gz" "$VERSION" "$GITHUB_SHA" \
+            "$RUNNER_TEMP/base/release/linux-base-source.tar" "$VERSION" "$GITHUB_SHA" \
             "$SHA256" "$SIZE" "$RUNNER_TEMP/out"
       - name: Check and record the release files
         id: record

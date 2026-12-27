@@ -98,7 +98,7 @@ test('overlay writes back packed blocks, adds the modules and lists every file',
 test('overlay refuses a changed base', async (t) => {
   await t.test('profiles.mjs', (t) => {
     const {dir} = base(t);
-    assert.throws(() => stage.overlay(dir, VERSION, RUNTIME, '0'.repeat(64)), /Unexpected RC.4 profiles/);
+    assert.throws(() => stage.overlay(dir, VERSION, RUNTIME, '0'.repeat(64)), /Unexpected profiles/);
   });
   await t.test('an unlisted file', (t) => {
     const {dir, pin} = base(t);
@@ -284,8 +284,9 @@ test('the report lists the three sources, the notices and the licence texts', (t
     notices: {page: 'https://example.test/index.html', release: 'https://example.test/rc4'},
     licences: {page: 'https://example.test/terms.html', bundle: {url: 'https://example.test/b.tar', bytes: 3}},
   };
-  const gz = {name: 'complete-corresponding-source.tar.gz', bytes: 1, sha256: 'b'.repeat(64)};
-  fs.writeFileSync(path.join(dir, 'base.json'), JSON.stringify({version: VERSION, source: gz, rc4}));
+  const gz = {name: 'linux-base-source.tar', bytes: 1, sha256: 'b'.repeat(64)};
+  const disk = [{name: 'package.dsc', bytes: 4, sha256: 'e'.repeat(64)}];
+  fs.writeFileSync(path.join(dir, 'base.json'), JSON.stringify({version: VERSION, source: gz, disk_source: disk, rc4}));
   fs.writeFileSync(path.join(dir, 'source.json'), JSON.stringify({'supplement-source.tar': {bytes: 9, sha256: pin}}));
   const env = {CAPTURE_BASE_REPORT: path.join(dir, 'base.json'), CAPTURE_SUPPLEMENT_REPORT: path.join(dir, 'source.json'),
     CAPTURE_SUPPLEMENT_URL: 'https://github.com/snowch-labs/runtime-linux/actions/runs/1/artifacts/2'};
@@ -296,6 +297,7 @@ test('the report lists the three sources, the notices and the licence texts', (t
       readme: 'supplement-README.md', url: env.CAPTURE_SUPPLEMENT_URL},
     base: rc4.source,
     base_release_file: gz,
+    disk,
     // The repository comes from release/site.json, not from the run.
     repository: {commit, tree: 'https://github.com/snowch-labs/runtime-linux/tree/' + commit,
       archive: 'https://github.com/snowch-labs/runtime-linux/archive/' + commit + '.tar.gz'},
@@ -312,6 +314,7 @@ test('the report lists the three sources, the notices and the licence texts', (t
     const partial = sources(commit, {...env, [drop]: undefined});
     assert.throws(() => requireSources(partial), new RegExp('Source list: ' + field.replace('.', '\\.') + ' is missing'));
   }
+  assert.throws(() => requireSources({...list, disk: null}), /disk is missing/);
   assert.throws(() => requireSources(sources(null, env)), /repository is missing/);
   // A supplement source file that differs from its pin is refused.
   fs.writeFileSync(path.join(dir, 'source.json'), JSON.stringify({'supplement-source.tar': {bytes: 9, sha256: 'd'.repeat(64)}}));

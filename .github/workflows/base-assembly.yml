@@ -29,6 +29,8 @@ jobs:
           persist-credentials: false
       - name: Show free space
         run: df -h "$RUNNER_TEMP"
+      - name: Install the tool that writes the guest disk
+        run: sudo apt-get install -y -q squashfs-tools=1:4.6.1-1build1
       - name: Assemble the base tree and base source from the release files
         run: |
           set -euo pipefail

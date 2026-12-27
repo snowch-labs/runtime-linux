@@ -161,15 +161,15 @@ class Plan(Temp):
         self.assertEqual(self.run_plan(Api(compare_files=['README.md', 'tools/release/make.py', 'AGENTS.md',
                                                           'release/manifest.json', 'release/notes/x.md'])), 'build')
 
-    # digest.source.objects of the reviewed v0.2.0-rc.3 capture, run 51187421575 on main at 2b00b49
-    # (tools/release/README.md, "The reviewed capture").
+    # digest.source.objects of the v0.2.0-rc.4 capture: the capture files of the commit whose run on
+    # main makes the snapshot to review. A release needs that run and its review.
     # A change under a capture path fails here: it needs a new capture and review, then new values.
     REVIEWED = {'runtime': '335a0fd5897d0947209164d2874bb49769ad39d5',
-                'tools/base': '4af249de41cb4f330985e8d439120f9d6c3708da',
-                'tools/capture': 'ab71ce619413105bdb63434f9bf5d0a0a39ff8a6',
+                'tools/base': '03eeb09c5ffde8bf16d040fa6e2991a0e2bde11e',
+                'tools/capture': '52e355a1fb3c0b7609012bee7677738598dcd348',
                 'tools/supplement': 'e7d683d43378bb741725aa5d59c7959e0c55282f',
                 'release/site.json': '34df25ab6b134f9e5856b2e6ca76973c4326a344',
-                '.github/workflows/capture.yml': '98c0d611267796d060e3bb500002ab7406a733cc'}
+                '.github/workflows/capture.yml': '0790792a58434639ec6d9c9e872e2110d6783adc'}
 
     def test_this_commit_holds_the_reviewed_capture_files(self):
         pipeline.unchanged(self.REVIEWED, common.ROOT)
@@ -247,8 +247,10 @@ def report(descriptor=None, objects=None):
                                'readme': 'supplement-README.md',
                                'url': f'https://github.com/{pipeline.REPO}/actions/runs/77/artifacts/5'},
                 'base': pipeline.assemble.rc4()['source'],
-                'base_release_file': {'name': pipeline.assemble.BASE_NAME, 'bytes': pipeline.assemble.BASE[0],
-                                      'sha256': pipeline.assemble.BASE[1]},
+                'base_release_file': {'name': pipeline.assemble.disk.SOURCE_NAME,
+                                      'bytes': pipeline.assemble.disk.SOURCE[0],
+                                      'sha256': pipeline.assemble.disk.SOURCE[1]},
+                'disk': pipeline.assemble.disk.listed(),
                 'repository': {'commit': CAPTURE_SHA},
                 'notices': pipeline.assemble.rc4()['notices'], 'licences': pipeline.assemble.rc4()['licences'],
             },
@@ -303,6 +305,7 @@ class Snapshot(Temp):
                  f'https://github.com/{pipeline.REPO}/actions/runs/78/artifacts/5', 'pinned supplement'),
                 (('digest', 'sources', 'base_release_file', 'sha256'), '0' * 64, 'another base'),
                 (('digest', 'sources', 'base', 'url'), 'https://example.org/x', 'another base'),
+                (('digest', 'sources', 'disk'), None, 'another base'),
                 (('digest', 'sources', 'repository', 'commit'), 'd' * 40, 'lacks the repository'),
                 (('digest', 'sources', 'licences'), None, 'other rc.4 notices'),
                 (('digest', 'sources', 'notices', 'page'), 'https://example.org/', 'other rc.4 notices'),
@@ -365,7 +368,7 @@ class Snapshot(Temp):
 
 def made(tmp):
     """Run make.py on the fixture, at the commit of this checkout. Return the output folder and the commit."""
-    base = tmp/'complete-corresponding-source.tar.gz'
+    base = tmp/'linux-base-source.tar'
     base.write_bytes(fx.BASE_SOURCE)
     commit = subprocess.check_output(['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD'], text=True).strip()
     make.make(fx.tree(tmp/'tree'), fx.build(tmp/'build'), base, fx.VERSION, commit, fx.sha(fx.STATE), len(fx.STATE),

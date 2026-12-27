@@ -108,7 +108,10 @@ review.
 
 `tools/base/assemble.py` builds the runtime's base tree and base source
 from the RC.4 offline bundle and the RC.7 paired source, checked against
-the sizes and SHA-256 pinned in that file. `tools/supplement/build.sh`
+the sizes and SHA-256 pinned in that file. `tools/base/disk.py` updates one
+Debian package on the C development disk and writes the disk, its checksums
+and the base source again, each checked against a pin. It needs
+squashfs-tools 4.6.1. `tools/supplement/build.sh`
 rebuilds TinyCC and the session helper in Docker. Together they download
 about 2 GB, so the unit tests use small fixtures instead. The
 [Base assembly](.github/workflows/base-assembly.yml) workflow runs the
