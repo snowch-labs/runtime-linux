@@ -54,12 +54,17 @@ class Versions(unittest.TestCase):
 
 
 class Repository(unittest.TestCase):
-    def test_committed_files_are_idle_with_two_releases_hosted(self):
-        # After a release the manifest goes back to null. Pages keeps serving
-        # what hosted.json lists, whatever the manifest says.
+    def test_committed_files_release_v0_2_0_rc_5(self):
+        # The licensing review passed this capture (tools/release/README.md,
+        # "The reviewed capture"). At most two versions are hosted, so
+        # v0.2.0-rc.3 is retired. No known page uses it.
         m, serve, held = state.check()
-        self.assertIsNone(m)
-        self.assertEqual(serve, ['v0.2.0-rc.3', 'v0.2.0-rc.4'])
+        self.assertEqual(m['version'], 'v0.2.0-rc.5')
+        self.assertEqual(m['notes'], 'notes/v0.2.0-rc.5.md')
+        self.assertEqual(m['expect']['snapshot'], {
+            'run': 52177616998, 'size': 26072178,
+            'sha256': '16f931dc2f58ddaf9cec9fed43a70c07cd23f56c0ffc300ce58911c571f079aa'})
+        self.assertEqual(serve, ['v0.2.0-rc.4', 'v0.2.0-rc.5'])
         self.assertEqual(held, [])
 
 

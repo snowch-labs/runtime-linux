@@ -161,8 +161,8 @@ class Plan(Temp):
         self.assertEqual(self.run_plan(Api(compare_files=['README.md', 'tools/release/make.py', 'AGENTS.md',
                                                           'release/manifest.json', 'release/notes/x.md'])), 'build')
 
-    # digest.source.objects of the v0.2.0-rc.5 capture: the capture files of the commit whose run on
-    # main makes the snapshot to review. A release needs that run and its review.
+    # digest.source.objects of the reviewed v0.2.0-rc.5 capture, run 52177616998 on main at 286d7cd
+    # (tools/release/README.md, "The reviewed capture").
     # A change under a capture path fails here: it needs a new capture and review, then new values.
     REVIEWED = {'runtime': 'ca042940a8abead2b1173f4143f82846d5ba9422',
                 'tools/base': 'd7acdf0a59799f5015b90f02da3977d12613b619',
