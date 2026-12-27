@@ -191,6 +191,20 @@ def sets(folder, policy):
     return out
 
 
+def papers(parts, kinds):
+    """A set of files beside the runtime names every text in licences/<set>/, and each is a notice or licence
+    row. So core holds them, a save stores them first, and they go into Linux with the files."""
+    for n, spec in parts.items():
+        if 'to' not in spec:
+            continue
+        texts = {f for f in kinds if f.startswith(f'licences/{n}/')}
+        require(set(spec['notices']) == texts, f'The notices of set {n} are not the files of licences/{n}/')
+        require(all(kinds[f] in ('notice', 'licence') for f in texts), f'A notice of set {n} is not a notice row')
+        files = {f for f in kinds if f.startswith(n + '/')}
+        require(set(spec['files']) == files and all(kinds[f] == 'runtime' for f in files),
+                f'The files of set {n} are not the runtime files of {n}/')
+
+
 def manifest(folder, s, v, kinds, addons=None):
     """Write offline-manifest.json over the final folder. Return its SHA-256.
 
@@ -198,8 +212,9 @@ def manifest(folder, s, v, kinds, addons=None):
     release/ when None."""
     folder = Path(folder)
     require(not (folder/MANIFEST).exists(), MANIFEST + ' exists')
-    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder, kinds),
-                             sets=sets(folder, addons or read_sets())))
+    parts = sets(folder, addons or read_sets())
+    papers(parts, kinds)
+    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder, kinds), sets=parts))
     (folder/MANIFEST).write_bytes(data)
     return hashlib.sha256(data).hexdigest()
 

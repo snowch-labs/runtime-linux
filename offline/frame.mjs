@@ -62,6 +62,7 @@ export function readManifest(bytes, version) {
       throw Error('Unexpected offline manifest row');
     seen.add(f.path);
   }
+  const kinds = new Map(m.files.map((f) => [f.path, f.kind]));
   if (m.sets !== undefined) {
     const names = m.sets && typeof m.sets === 'object' ? Object.keys(m.sets) : [];
     if (!names.includes('core') || m.sets.core.files !== undefined || !names.every((n) => /^[a-z][a-z0-9-]{0,31}$/.test(n) &&
@@ -72,7 +73,8 @@ export function readManifest(bytes, version) {
     for (const {to, notices, files} of Object.values(m.sets)) {
       const names = [...(files ?? []), ...(notices ?? [])].map((p) => p.split('/').at(-1));
       if (to === undefined ? notices !== undefined : !/^\/opt\/[a-z][a-z0-9-]{0,31}$/.test(to) || !files?.length ||
-          !Array.isArray(notices) || !notices.length || !notices.every((p) => seen.has(p)) ||
+          !Array.isArray(notices) || !notices.length || !notices.every((p) => NOTICE_KINDS.includes(kinds.get(p))) ||
+          !files.every((p) => kinds.get(p) === 'runtime') ||
           !names.every((n) => /^[\w.+-]+$/.test(n)) || new Set(names).size !== names.length)
         throw Error('Unexpected offline manifest sets');
     }
@@ -538,6 +540,8 @@ export function commands(env) {
     if (!set?.to) throw new Refused('bad-request', 'This version has no such add-on to put into Linux.');
     // A saved copy without a network goes on: its files are the learner's.
     const {entry} = await readStatus(base, version, env.fetcher, STATUS_MS);
+    const judged = judge(entry);
+    if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
     if (entry?.off?.includes(name)) throw isOff(set.title);
     const paths = [...set.notices, ...set.files];
     let all;

@@ -207,6 +207,12 @@ def left_out(row, v, off):
     return row['kind'] == 'runtime' and any(row['path'].startswith(common.pages_prefix(SITE, v) + n + '/') for n in off)
 
 
+def only_less(now, then):
+    """Whether a deploy changes nothing of a version, or only switches add-ons off."""
+    plain = [{k: x for k, x in (row or {}).items() if k != 'off'} for row in (now, then)]
+    return now is not None and plain[0] == plain[1] and set(now.get('off', ())) <= set(then.get('off', ()))
+
+
 def index_page(status):
     rows = ''.join(
         f'<li><a href="{html.escape(v)}/index.html">{html.escape(v)}</a>: notices, licences and source</li>'
@@ -305,10 +311,9 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
     hosted, suspended, withdrawn, reasons = read_state(root)
     off = pipeline.release_state.off((root/'release'/'off.json').read_bytes(), hosted)
     if suspend:
-        # A takedown only takes down: an add-on that the live site leaves out stays out.
-        for v, row in ((live or {}).get('versions') or {}).items():
-            if row.get('off'):
-                off = {**off, v: sorted({*row['off'], *off.get(v, [])})}
+        # A takedown serves what the site serves now: an add-on that it leaves out stays out. What a pull
+        # request switched off since waits for its own deploy, so a wrong name there cannot stop a takedown.
+        off = {v: row['off'] for v, row in ((live or {}).get('versions') or {}).items() if row.get('off')}
     for v in suspend:
         common.version(v, SITE['runtime'])
         # A pull request can retire a version, and its deploy then stop. The site still serves it.
@@ -332,7 +337,7 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
     if not suspend:
         consumers = pipeline.release_state.consumers((root/'release'/'consumers.json').read_bytes())
         check_retiring(retiring, consumers, fetch, sleep)
-    same = {v for v in served if (live or {}).get('versions', {}).get(v) == status['versions'][v]}
+    same = {v for v in served if only_less((live or {}).get('versions', {}).get(v), status['versions'][v])}
     removal_only = bool(suspend) or (set(served) <= before and set(served) == same)
     return dict(served=served, removed=sorted(before - set(served)), status=status, removal_only=removal_only,
                 changed=status != live, wanted=sorted(set(hosted) - set(suspended), key=order))
@@ -407,6 +412,9 @@ def extract_pages(tar, data, dest, off=()):
     prefix = common.pages_prefix(SITE, data['version'])
     top = common.tag(SITE, data['version']) + '/'
     rows = {r['path']: r for r in data['files'] if 'path' in r and not left_out(r, data['version'], off)}
+    for n in off:
+        require(any(left_out(r, data['version'], (n,)) for r in data['files'] if 'path' in r),
+                f'{data["version"]} has no add-on {n} to switch off')
     written = set()
     with tarfile.open(tar, 'r:') as t:
         for item in t:
@@ -454,6 +462,10 @@ def build(read, out, p, local=None):
                     pipeline.verdict(pipeline.anonymous(v, c, only=sources))
             _, size = extract_pages(tar, data, out, p['status']['versions'][v].get('off', ()))
             total += size
+            names = p['status']['versions'][v].get('off', ())
+            if names:
+                parts = common.read_json(out/common.pages_prefix(SITE, v)/'offline-manifest.json')['sets']
+                require(all('to' in parts.get(n, {}) for n in names), f'{v}: only a set of files beside the runtime can be off')
     require(total < common.SITE_LIMIT, 'The site exceeds the Pages limit')
     (out/SITE['folder']).mkdir(parents=True, exist_ok=True)
     (out/SITE['folder']/STATUS).write_bytes(common.dumps(p['status']))

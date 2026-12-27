@@ -172,9 +172,10 @@ offline when the fast restore fails.
 A set can hold files of the version folder instead of blocks of the disk. In
 `release/sets.json` it has `title`, `files`, `notices` and `to`:
 
-- `files` are in a folder with the set's name, such as `gpu/`;
-- `notices` are the texts that go into Linux with them. They are notice rows,
-  so core holds them and a save stores them first;
+- `files` are all the files of a folder with the set's name, such as `gpu/`;
+- `notices` are all the files of `licences/` and the set's name. They go into Linux with
+  the others. The build and the frame check that they are notice or licence rows, so core
+  holds them and a save stores them first;
 - `to` is the folder in Linux, `/opt/` and the set's name.
 
 The disk and the snapshot do not hold these files, so another version of them
@@ -185,6 +186,13 @@ needs no new disk. The frame's `add` command puts them into Linux. No version ha
 `gpu/`, and the row of the version in `status.json` says `off: ["gpu"]`. Notices, source, Linux
 and the other sets stay. `add` and `save` answer with the code `set-off`. A copy
 that a learner saved before goes on without a network. An urgent takedown keeps a set off that was off.
+A deploy that only switches sets off counts as a removal, so a source file that is missing does not
+stop it. A name that is no such set of that version stops the deploy.
+
+The switch is for a fault in an add-on. It does not end its distribution: the version's offline archive on
+the release page still holds the files. For a rights problem or missing source, suspend the version and
+withdraw its offline archive, as the [incident
+procedure](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/licence-compliance-and-remediation.md#respond-to-a-report-or-failed-check) says.
 
 `offline/addon-check.cjs` tries such a set in a browser before any release carries one.
 

@@ -817,6 +817,13 @@ test('an add-on whose file is wrong or does not come puts nothing into Linux, an
   await assert.rejects(other.add({set: 'gpu'}), (e) => e.code === 'offline-missing' && /Checksum/.test(e.detail.cause));
   assert.equal(bad.put.length, 0);
 });
+test('a version withdrawn for a rights reason gives no add-on to a Linux that already runs', async () => {
+  const status = {versions: {[VERSION]: {state: 'hosted'}}}, t = withFolder({site: {status}}), commands = frame.commands(t.env);
+  await commands.start();
+  status.versions[VERSION] = {state: 'suspended', withdrawn: true, notice: 'Withdrawn for a rights reason.'};
+  await assert.rejects(commands.add({set: 'gpu'}), {code: 'withdrawn', message: 'Withdrawn for a rights reason.'});
+  assert.equal(t.put.length, 0);
+});
 test('a saved add-on goes into Linux without a network', async () => {
   const t = withFolder(), commands = frame.commands(t.env);
   await commands.save({sets: ['gpu']});
@@ -843,7 +850,7 @@ test('the manifest\'s sets are checked', () => {
   assert.ok(frame.readManifest(bytes({...good, sets: {a: {title: 'A', files: []}, core: {title: 'Core'}}}), VERSION));
   for (const sets of [{gdb: {title: 'GDB', files: []}}, {core: {title: 'Core', files: []}},
     {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['nope']}}, {core: {title: 'Core'}, Bad: {title: 'x', files: []}},
-    ...[{to: '/etc'}, {to: '/opt/a b'}, {notices: []}, {notices: undefined}, {notices: ['nope']}, {notices: ['loader.mjs']}].map((change) =>
+    ...[{to: '/etc'}, {to: '/opt/a b'}, {notices: []}, {notices: undefined}, {notices: ['nope']}, {notices: ['loader.mjs']}, {notices: ['prepared.gz']}, {files: ['licences/MIT'], notices: ['index.html']}].map((change) =>
       ({core: {title: 'Core'}, x: {title: 'X', to: '/opt/x', files: ['loader.mjs'], notices: ['licences/MIT'], ...change}}))])
     assert.throws(() => frame.readManifest(bytes({...good, sets}), VERSION), /Unexpected offline manifest sets/);
 });

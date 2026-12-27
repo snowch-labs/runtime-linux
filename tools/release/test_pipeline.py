@@ -468,6 +468,12 @@ class Built(Temp):
         base = common.base(pipeline.SITE, fx.VERSION)
         self.assertIsNone(want[base + 'c-dev/0.bin'])
         self.assertEqual(want[base + 'prepared.gz'], (rows['prepared.gz']['size'], rows['prepared.gz']['sha256']))
+        with self.assertRaisesRegex(ValueError, 'no add-on gup'):
+            hosting.extract_pages(tar, data, self.tmp/'typo', ('gup',))
+        # A set of disk blocks is not such an add-on.
+        q = {**p, 'removal_only': True}
+        with self.assertRaisesRegex(ValueError, 'only a set of files'):
+            hosting.build(None, self.tmp/'disk', q, local={fx.VERSION: self.build})
         notice = {'path': prefix + 'c-dev/NOTICE', 'kind': 'notice'}
         self.assertFalse(hosting.left_out(notice, fx.VERSION, ('c-dev',)))
 
@@ -870,6 +876,23 @@ class Decide(unittest.TestCase):
                               off={self.V2: ['gpu']})[1]['versions']
         self.assertEqual(rows[self.V2], {'state': 'hosted', 'inventory_sha256': '2' * 64, 'off': ['gpu']})
         self.assertNotIn('off', rows[self.V1])
+
+    def test_switching_off_only_takes_away(self):
+        row = {'state': 'hosted', 'inventory_sha256': '1' * 64}
+        for now, then, less in [(row, row, True), (row, {**row, 'off': ['gpu']}, True), ({**row, 'off': ['gpu']}, row, False),
+                                ({**row, 'off': ['a']}, {**row, 'off': ['b']}, False), (None, row, False),
+                                (row, {**row, 'inventory_sha256': '2' * 64, 'off': ['gpu']}, False)]:
+            self.assertEqual(hosting.only_less(now, then), less, (now, then))
+
+    def test_the_notices_of_a_set_are_all_its_texts_and_notice_rows(self):
+        import offline_files
+        spec = {'title': 'GPU', 'to': '/opt/gpu', 'files': ['gpu/lib.so'], 'notices': ['licences/gpu/a']}
+        kinds = {'gpu/lib.so': 'runtime', 'licences/gpu/a': 'notice', 'x': 'runtime'}
+        offline_files.papers({'core': {'title': 'Core'}, 'gpu': spec}, kinds)
+        for wrong in ({**kinds, 'licences/gpu/a': 'runtime'}, {**kinds, 'licences/gpu/b': 'notice'},
+                      {**kinds, 'gpu/more': 'runtime'}, {**kinds, 'gpu/lib.so': 'notice'}):
+            with self.assertRaises(ValueError):
+                offline_files.papers({'gpu': spec}, wrong)
 
     def test_states(self):
         versions = {self.V1: '1' * 64, self.V2: '2' * 64, self.V3: '3' * 64}
