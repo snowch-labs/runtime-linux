@@ -119,7 +119,7 @@ async function check(name, browser, root, folder, version) {
         await page.goto(base + 'offline-manifest.json');
         await page.evaluate(connect, base + 'frame.html');
       };
-      await page.waitForFunction(() => navigator.serviceWorker.getRegistration('./').then((r) => !!r?.active));
+      await page.evaluate(() => navigator.serviceWorker.ready.then(() => 0));
       state.log.length = 0;
       await open();
       assert.equal((await call('hello')).result.kept.files, 0);
@@ -136,8 +136,12 @@ async function check(name, browser, root, folder, version) {
       const used = [...new Set(state.log)].filter((url) => url.startsWith(own)).map((url) => url.slice(own.length))
         .filter((n) => n !== 'sw.js');
       assert.ok(used.includes('c-dev.json') && used.includes('prepared.gz'));
-      await page.waitForFunction(([b, all]) => Promise.all(all.map((n) => caches.match(b + n)))
-        .then((kept) => kept.every(Boolean)), [base, used], {timeout: 150000, polling: 1000});
+      // Not waitForFunction: it takes the promise itself for a yes.
+      let lacking = used;
+      for (const end = Date.now() + 150000; lacking.length && Date.now() < end; await page.waitForTimeout(1000))
+        lacking = await page.evaluate(([b, all]) => Promise.all(all.map((n) => caches.match(b + n)))
+          .then((kept) => all.filter((n, i) => !kept[i])), [base, used]);
+      assert.deepEqual(lacking, [], 'not kept');
       state.online = false;
       // The course's own page is not the runtime's to keep: leave it open.
       await page.evaluate(() => document.querySelector('iframe').remove());
