@@ -29,9 +29,11 @@ site, in `sources/gpu/`, beside the files.
 
 For the source of GCC and glibc, unpack `linux-base-source.tar`, then
 `complete-corresponding-source.tar.gz` in it. They are the files `gcc-12_*` and
-`glibc_*` in `licences/c-dev/sources/`. Where `licences/gpu/gcc-and-glibc.txt`
-names `gcc-and-glibc-debian-source.tar`, that file on the release of runtime-gpu
-holds the same six files.
+`glibc_*` in `licences/c-dev/sources/`. The notice
+`licences/gpu/gcc-and-glibc.txt` names two files. The first,
+`gcc-and-glibc-debian-source.tar`, is on the release of runtime-gpu and holds the
+same six files. The second, `complete-corresponding-source.tar.gz`, is inside
+`linux-base-source.tar` on this release.
 
 ## Build it again
 
