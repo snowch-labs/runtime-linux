@@ -58,7 +58,8 @@ The runtime's address comes from one setting, `release/site.json`.
   - The source files of each add-on, byte for byte as on the release that built
     it, and a README of this repository (`addons/`). An archive with files taken
     out has the list beside it, and the build checks that none of them is in the
-    archive. No component with a licence that asks for the full source may name
+    archive. zlib's archive comes whole from that release, and `addon.py` keeps only
+    the files at its top, which are all that the build uses. No component with a licence that asks for the full source may name
     such an archive.
 - `release/`: `inventory.json`, `SHA256SUMS` and
   `runtime-linux-<version>-offline.tar`.
