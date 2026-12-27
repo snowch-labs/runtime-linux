@@ -1,1 +1,12 @@
-null
+{
+  "version": "v0.2.0-rc.4",
+  "title": "runtime-linux v0.2.0-rc.4",
+  "notes": "notes/v0.2.0-rc.4.md",
+  "expect": {
+    "snapshot": {
+      "run": 52115486926,
+      "sha256": "5691aed3aa96eb3c809b6013f9ea41523833baaac31597e4428304217e9d3044",
+      "size": 26060723
+    }
+  }
+}
