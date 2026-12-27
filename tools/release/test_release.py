@@ -101,7 +101,7 @@ class RealPolicy(unittest.TestCase):
         for name in ('linux-base-source.tar', 'supplement-source.tar', 'runtime-linux-source.tar.gz'):
             self.assertIn(name, snapshot['source'])
         self.assertEqual(p['sources']['linux-base-source.tar']['carried']['sha256'],
-                         '4a395c54d890f2df9505cb800d1ccf04098754efe5765bc00236e637334b77db')
+                         '62c060883a6037de279058fd4b4bff616b7fc77dfcf9cd1daf47f7e343e9ea22')
 
     def test_supplement_rows(self):
         p, texts = inv.policy()

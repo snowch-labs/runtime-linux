@@ -162,7 +162,8 @@ as the artifact `supplement-source`. Only then does it capture; if every
 step passes it uploads the artifact `snapshot`: `prepared.gz` and the
 capture report `capture.json`, with the snapshot's method, SHA-256,
 size, commit, sealed tree digest, tool versions, the state scan, and the
-source list: that artifact's URL, the rc.4 base source asset, this
+source list: that artifact's URL, the source files of the newer guest
+package in it (`tools/base/disk.py`), the rc.4 base source asset, this
 repository's archive at the commit, and the rc.4 notices and licence
 texts. A workflow capture fails if any of these is missing or a link does
 not answer. The method is `warm-gcc` by default, the owner's choice while

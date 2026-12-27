@@ -165,7 +165,7 @@ class Plan(Temp):
     # main makes the snapshot to review. A release needs that run and its review.
     # A change under a capture path fails here: it needs a new capture and review, then new values.
     REVIEWED = {'runtime': 'ca042940a8abead2b1173f4143f82846d5ba9422',
-                'tools/base': '03eeb09c5ffde8bf16d040fa6e2991a0e2bde11e',
+                'tools/base': '014394672b7fd5d1bb80259f04d08136108ebee3',
                 'tools/capture': '52e355a1fb3c0b7609012bee7677738598dcd348',
                 'tools/supplement': 'e7d683d43378bb741725aa5d59c7959e0c55282f',
                 'release/site.json': '34df25ab6b134f9e5856b2e6ca76973c4326a344',

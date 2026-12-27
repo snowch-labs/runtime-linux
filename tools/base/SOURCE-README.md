@@ -24,6 +24,8 @@ ship that one.
 page, makes this version's disk from the RC.4 disk. It takes the files off that
 disk, puts in the two expat libraries of Debian's package and a text file that
 says where the source is, and writes the disk again with the same tool and
-settings. To put in a library of your own, unpack the disk with `unsquashfs`,
-replace the file, and write the disk again as `write_image` in that file does.
-Then write new checksums, as `write_blocks` does.
+settings. The disk is served in numbered blocks. To put in a library of your
+own, join the files `c-dev/0.bin`, `c-dev/1.bin` and so on in the order of their
+numbers, unpack the result with `unsquashfs`, replace the file, and write the
+disk again as `write_image` in that file does. Then cut it into blocks and write
+the new checksums, as `write_blocks` does.

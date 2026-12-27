@@ -31,6 +31,12 @@ jobs:
         run: df -h "$RUNNER_TEMP"
       - name: Install the tool that writes the guest disk
         run: sudo apt-get install -y -q squashfs-tools=1:4.6.1-1build1
+      # Debian's pool drops a package when a newer one replaces it. disk.py then takes the dated archive.
+      - name: Check that the dated archive has the newer guest package and its source
+        run: |
+          mkdir "$RUNNER_TEMP/dated"
+          PYTHONPATH=tools/base python3 -B -c 'import disk, pathlib, sys; disk.POOLS = disk.POOLS[1:]; disk.inputs(pathlib.Path(sys.argv[1]))' "$RUNNER_TEMP/dated"
+          ls -l "$RUNNER_TEMP/dated"
       - name: Assemble the base tree and base source from the release files
         run: |
           set -euo pipefail
