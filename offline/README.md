@@ -242,7 +242,8 @@ copy without a network, an add-on that was not saved, and one that is switched o
   5 seconds on a 429, longer, up to a minute, if `Retry-After` says so.
 - A file already saved is kept if it still verifies, so a repair fetches
   only missing or damaged files.
-- No source file is saved. A page cannot read release files.
+- No source file of the release page is saved: a page cannot read release files. The copies in `sources/`
+  belong to the set `other`, so only a save of everything takes them.
 
 ## The start
 
