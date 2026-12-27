@@ -11,9 +11,8 @@ publishes or deploys.
 - The sealed version folder from `tools/capture` (`stage.cjs` `stage()`).
   It must match its own `SHA256SUMS`.
 - The folder `tools/supplement/build.sh` wrote.
-- The base source, `complete-corresponding-source.tar.gz`, from
-  `tools/base/assemble.py`. It must have the carried size and SHA-256 in
-  `release/components.json`: same bytes, same name as RC.7.
+- The base source, `linux-base-source.tar`, from `tools/base/assemble.py`.
+  It must have the size and SHA-256 in `release/components.json`.
 - The version and the release commit.
 - The reviewed snapshot: the SHA-256 and size of `prepared.gz`. The tree's
   `prepared.gz` and the binding in `profile-data.mjs` must name exactly
@@ -38,7 +37,9 @@ The runtime's address comes from one setting, `release/site.json`.
   `offline-manifest.json` last, over the final folder. See
   [offline/README.md](../../offline/README.md).
 - `sources/`: every source file of the release.
-  - `complete-corresponding-source.tar.gz`, the base source, unchanged.
+  - `linux-base-source.tar`, the base source: the RC.4 one,
+    `complete-corresponding-source.tar.gz`, byte for byte, and the source of
+    the guest package that is newer (`tools/base/disk.py`).
   - `supplement-source.tar`: made by `tools/supplement/source.py`, the
     same code and bytes as the capture run's `supplement-source`
     artifact, checked against `tools/supplement/source.sha256`. It holds

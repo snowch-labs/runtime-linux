@@ -59,6 +59,9 @@ const alive = pid => {
   try { return !/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
 };
 const skip = !here && 'needs Linux';
+// This one starts processes one after another on the machine that runs it. So
+// it runs in CI only. verify.cjs does the same inside the emulator.
+const busy = skip || (!process.env.CI && 'starts many processes: runs in CI only');
 
 test('a run gives its output and status, and its input may hold any character', {skip}, async t => {
   const guest = connect(machine(t).vm);
@@ -114,7 +117,7 @@ test('a script that ignores Ctrl+C, or runs without signals, is killed with all 
   }
 });
 
-test('a script that starts processes without end is killed', {skip}, async t => {
+test('a script that starts processes without end is killed', {skip: busy}, async t => {
   const {vm, dir} = machine(t);
   const guest = connect(vm);
   await guest.ready;

@@ -238,8 +238,11 @@ captured. `digest.sources` in `capture.json` then lists:
   on shared's rc.4 release, which can be downloaded on its own: URL,
   816,824,320 bytes and its SHA-256. `assemble.py` checks that the copy
   in the rc.4 bundle and the expanded base gzip both have that SHA-256.
-  `base_release_file` is the same source gzipped, as the runtime release
-  will carry it (`complete-corresponding-source.tar.gz`).
+  `base_release_file` is the file the runtime release will carry
+  (`linux-base-source.tar`): the same source gzipped, with the source of the
+  guest package that is newer than it.
+- `disk`: that package's source files. The run puts them in the artifact
+  `supplement-source` too, so they can be had before a release exists.
 - `repository`: this repository's tree and archive at the capture commit.
 - `notices` and `licences`: the rc.4 notices and licence texts, on
   shared's Pages copy of rc.4 and in the rc.4 offline bundle.

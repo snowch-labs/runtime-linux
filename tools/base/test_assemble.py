@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -12,6 +13,7 @@ import unittest
 from unittest import mock
 
 import assemble
+import disk
 
 SOURCE = b'pretend complete corresponding source\n' * 50
 BLOCKS = {'base/0': b'boot block\n' * 30, 'c-dev/0': b'compiler block\n' * 20}
@@ -72,15 +74,18 @@ class Fixture(unittest.TestCase):
         files = dict(assemble.FILES)
         url, size, _ = files[assemble.SOURCE]
         files[assemble.SOURCE] = (url, size, sha(SOURCE))
-        patch = mock.patch.object(assemble, 'FILES', files)
-        patch.start()
-        self.addCleanup(patch.stop)
+        # test_disk.py tests the disk. Here it stays as it is.
+        self.updated = {'sha256': 'the new disk'}
+        for patch in (mock.patch.object(assemble, 'FILES', files),
+                      mock.patch.object(disk, 'update', side_effect=lambda runtime, packages: self.updated)):
+            patch.start()
+            self.addCleanup(patch.stop)
         self.runtime = self.root/'out/site/v0.2.0-rc.2'
 
 
 class BaseTree(Fixture):
     def test_tree_matches_rc4_install(self):
-        report = assemble.base_tree(bundle(self.root/'b.tar'), self.runtime)
+        report = assemble.base_tree(bundle(self.root/'b.tar'), self.runtime, {})
         expected = {k: v for k, v in site().items() if not k.endswith('.bin')} | KEPT
         inventory = (self.runtime/'SHA256SUMS').read_bytes()
         self.assertEqual(inventory, sums(expected))
@@ -88,32 +93,32 @@ class BaseTree(Fixture):
                  for p in self.runtime.rglob('*') if p.is_file()}
         self.assertEqual(found, expected | {'SHA256SUMS': inventory})
         self.assertEqual(report, {'files': len(found), 'bytes': sum(map(len, found.values())),
-                                  'removed_blocks': 2, 'SHA256SUMS': sha(inventory)})
+                                  'removed_blocks': 2, 'disk': self.updated, 'SHA256SUMS': sha(inventory)})
 
     def test_output_must_be_new(self):
         self.runtime.mkdir(parents=True)
         with self.assertRaisesRegex(ValueError, 'Output exists'):
-            assemble.base_tree(bundle(self.root/'b.tar'), self.runtime)
+            assemble.base_tree(bundle(self.root/'b.tar'), self.runtime, {})
 
     def test_inventory_must_cover_every_file(self):
         files = site()
         listed = sums(files)
         files['extra.txt'] = b'not listed'
         with self.assertRaisesRegex(ValueError, 'differs from its SHA256SUMS'):
-            assemble.base_tree(bundle(self.root/'b.tar', files, listed), self.runtime)
+            assemble.base_tree(bundle(self.root/'b.tar', files, listed), self.runtime, {})
 
     def test_changed_file_fails(self):
         files = site()
         listed = sums(files)
         files['index.html'] = b'changed'
         with self.assertRaises(subprocess.CalledProcessError):
-            assemble.base_tree(bundle(self.root/'b.tar', files, listed), self.runtime)
+            assemble.base_tree(bundle(self.root/'b.tar', files, listed), self.runtime, {})
 
     def test_changed_licence_fails_terms(self):
         files = site()
         files['LICENSE'] = b'changed\n'
         with self.assertRaises(subprocess.CalledProcessError):
-            assemble.base_tree(bundle(self.root/'b.tar', files), self.runtime)
+            assemble.base_tree(bundle(self.root/'b.tar', files), self.runtime, {})
 
     def test_unsafe_inventory_rows(self):
         for row in (b'x  index.html\n', b'%s  ../index.html\n' % b'0'*64, b'%s  /etc/x\n' % b'0'*64,
@@ -135,24 +140,24 @@ class BaseTree(Fixture):
                     item.type, item.linkname = kind, 'LICENSE'
                     archive.addfile(item)
                 with self.assertRaisesRegex(ValueError, 'Link|Special'):
-                    assemble.base_tree(path, Path(tmp)/'out/v')
+                    assemble.base_tree(path, Path(tmp)/'out/v', {})
 
     def test_wrong_embedded_source(self):
         with self.assertRaisesRegex(ValueError, 'embedded source'):
-            assemble.base_tree(bundle(self.root/'b.tar', source=SOURCE + b'x'), self.runtime)
+            assemble.base_tree(bundle(self.root/'b.tar', source=SOURCE + b'x'), self.runtime, {})
 
     def test_block_must_match_pack(self):
         changed = dict(BLOCKS, **{'c-dev/0': b'other bytes\n' * 20})
         with self.assertRaisesRegex(ValueError, 'Wrong packed block'):
-            assemble.base_tree(bundle(self.root/'b.tar', site(blocks=changed)), self.runtime)
+            assemble.base_tree(bundle(self.root/'b.tar', site(blocks=changed)), self.runtime, {})
 
     def test_pack_trailing_data(self):
         with self.assertRaisesRegex(ValueError, 'trailing'):
-            assemble.base_tree(bundle(self.root/'b.tar', site(pack_extra=b'x')), self.runtime)
+            assemble.base_tree(bundle(self.root/'b.tar', site(pack_extra=b'x')), self.runtime, {})
 
     def test_size_limit(self):
         with mock.patch.object(assemble, 'LIMIT', 100), self.assertRaisesRegex(ValueError, 'limit'):
-            assemble.base_tree(bundle(self.root/'b.tar'), self.runtime)
+            assemble.base_tree(bundle(self.root/'b.tar'), self.runtime, {})
 
 
 class BaseSource(Fixture):
@@ -213,7 +218,20 @@ class Assemble(Fixture):
         files = dict(assemble.FILES)
         for name, data in ((assemble.BUNDLE, self.bundle), (assemble.PAIRED, self.paired)):
             files[name] = (files[name][0], len(data), sha(data))
+        # The new package and its source, made up, and the base source file they give.
+        self.package = {name: name.encode() * 3 for name in (disk.DEB, *disk.SOURCES)}
+        made = self.root/'made'
+        made.mkdir()
+        for name, data in {assemble.BASE_NAME: gz, **self.package}.items():
+            (made/name).write_bytes(data)
+        with mock.patch.object(disk, 'SOURCE', None), self.assertRaises(ValueError) as failed:
+            disk.source(made/assemble.BASE_NAME, {n: made/n for n in self.package}, made/'x.tar')
+        size, pin = re.search(r"\((\d+), '(\w+)'\)", str(failed.exception)).groups()
+        pins = {name: (len(data), sha(data)) for name, data in self.package.items()}
         for patch in (mock.patch.object(assemble, 'FILES', files),
+                      mock.patch.dict(disk.PACKAGE, size=pins[disk.DEB][0], sha256=pins.pop(disk.DEB)[1]),
+                      mock.patch.object(disk, 'SOURCES', pins),
+                      mock.patch.object(disk, 'SOURCE', (int(size), pin)),
                       mock.patch.object(assemble, 'BASE', (len(gz), sha(gz)))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -221,7 +239,8 @@ class Assemble(Fixture):
         self.cache.mkdir()
 
     def serve(self, broken=None):
-        answers = {assemble.FILES[assemble.BUNDLE][0]: self.bundle, assemble.FILES[assemble.PAIRED][0]: self.paired}
+        answers = {assemble.FILES[assemble.BUNDLE][0]: self.bundle, assemble.FILES[assemble.PAIRED][0]: self.paired,
+                   **{disk.POOLS[0] + name: data for name, data in self.package.items()}}
 
         def open_url(url, timeout):
             data = answers[url]
@@ -235,10 +254,13 @@ class Assemble(Fixture):
     def test_end_to_end(self):
         out = self.root/'out'
         report = assemble.assemble(out, self.cache, open_url=self.serve())
-        self.assertEqual(sorted(p.name for p in self.cache.iterdir()), sorted([assemble.BUNDLE, assemble.PAIRED]))
-        self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.iterdir()), ['release', 'site'])
-        self.assertTrue((out/'site/v0.2.0-rc.3/SHA256SUMS').is_file())
-        self.assertEqual(report['source']['name'], assemble.BASE_NAME)
+        self.assertEqual(sorted(p.name for p in self.cache.iterdir()), sorted([assemble.BUNDLE, assemble.PAIRED, *self.package]))
+        self.assertEqual(sorted(p.relative_to(out).as_posix() for p in out.iterdir()), ['disk-source', 'release', 'site'])
+        self.assertTrue((out/'site/v0.2.0-rc.4/SHA256SUMS').is_file())
+        self.assertEqual(report['source']['name'], disk.SOURCE_NAME)
+        self.assertEqual([p.name for p in (out/'release').iterdir()], [disk.SOURCE_NAME])
+        self.assertEqual({p.name for p in (out/'disk-source').iterdir()}, set(disk.SOURCES))
+        self.assertEqual({row['name'] for row in report['disk_source']}, set(disk.SOURCES))
         self.assertEqual(report['rc4'], assemble.rc4())
         with self.assertRaisesRegex(ValueError, 'Output exists'):
             assemble.assemble(out, self.cache, open_url=self.serve())

@@ -15,9 +15,12 @@ duplicate disk blocks removed. Kept from rc4.py:
 
 Changed from rc4.py, because the runtime is not shared's Pages site:
 
-- no source mirror on Pages. The base source is a release file. It is
-  copied byte for byte from the RC.7 paired source, not compressed again,
-  as section 3 of the runtime release contract asks;
+- no source mirror on Pages. The base source is a release file. The RC.4
+  part of it is copied byte for byte from the RC.7 paired source, not
+  compressed again, as section 3 of the runtime release contract asks;
+- one Debian package on the C development disk is newer: disk.py puts it in
+  and says how. So the base source on the release is a new file, which holds
+  the RC.4 base source unchanged and the new package's source;
 - the RC.4 notices pages are not restyled or relinked. They stay as the
   bundle has them, so terms.sha256 still covers them. The runtime's own
   notices page is later work;
@@ -25,8 +28,9 @@ Changed from rc4.py, because the runtime is not shared's Pages site:
   listed in SHA256SUMS;
 - the size limit is the contract's 1,000,000,000 bytes, not 1 GiB.
 
-The output has two folders: site/<version>/ for Pages and release/ for the
-base source. Nothing here captures a snapshot or adds a loader.
+The output has three folders: site/<version>/ for Pages, release/ for the
+base source, and disk-source/ for the new package's source, which a capture
+uploads beside its snapshot. Nothing here captures a snapshot or adds a loader.
 
 Usage: assemble.py OUTPUT [CACHE]
 CACHE keeps the downloads. Files already in it are checked, not fetched.
@@ -42,9 +46,10 @@ import sys
 import tarfile
 import tempfile
 
+import disk
 import fetch
 
-VERSION = 'v0.2.0-rc.3'
+VERSION = 'v0.2.0-rc.4'
 SHARED = 'https://github.com/snowch-labs/course-and-lab-shared/releases/download/'
 SOURCE = 'complete-corresponding-source.tar'
 BUNDLE = 'complete-offline-release.tar'
@@ -63,7 +68,6 @@ FILES = {
 # build.py pins it as GZIP_SIZE and GZIP_SHA. It expands to the RC.4 source.
 MEMBER = 'course-and-lab-shared/linux/' + SOURCE + '.gz'
 BASE = (790303732, 'ad14eda8be42ba91b8c35626e9b8aba6dd160884ef2262201fd6e680023a7613')
-# The release file name is an open owner decision. This keeps the RC.7 name.
 BASE_NAME = SOURCE + '.gz'
 # Where rc.4's notices and licence texts are: its release page, and the
 # offline bundle there (pinned above), which holds them as files. This build
@@ -128,8 +132,11 @@ def unpack_packs(runtime):
     return removed
 
 
-def base_tree(bundle, runtime):
-    """Unpack site/ from the checked bundle into runtime, which must not exist."""
+def base_tree(bundle, runtime, packages):
+    """Unpack site/ from the checked bundle into runtime, which must not exist, and update the C disk.
+
+    packages: the new Debian package and its source, from disk.inputs().
+    """
     require(not runtime.exists(), 'Output exists: ' + str(runtime))
     runtime.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=runtime.parent) as tmp:
@@ -143,6 +150,7 @@ def base_tree(bundle, runtime):
     sha256sum(runtime, 'terms.sha256')
     with subprocess.Popen(['tar', '-xOf', bundle, 'sources/'+SOURCE], stdout=subprocess.PIPE) as proc:
         require(digest(proc.stdout) == FILES[SOURCE][2] and proc.wait() == 0, 'Wrong embedded source')
+    updated = disk.update(runtime, packages)
     removed = unpack_packs(runtime)
     sha256sum(runtime, 'terms.sha256')
     with (runtime/'SHA256SUMS').open('w') as sums:
@@ -151,7 +159,7 @@ def base_tree(bundle, runtime):
                 sums.write(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.relative_to(runtime).as_posix()+'\n')
     total = sum(p.stat().st_size for p in files(runtime))
     require(total < LIMIT, 'Tree exceeds the Pages limit')
-    return {'files': len(files(runtime)), 'bytes': total, 'removed_blocks': removed,
+    return {'files': len(files(runtime)), 'bytes': total, 'removed_blocks': removed, 'disk': updated,
             'SHA256SUMS': hashlib.sha256((runtime/'SHA256SUMS').read_bytes()).hexdigest()}
 
 
@@ -203,12 +211,17 @@ def assemble(output, cache, version=VERSION, open_url=None):
     for name in (BUNDLE, PAIRED):
         url, size, pin = FILES[name]
         got[name] = fetch.fetch(url, size, pin, cache/name, open_url)
+    packages = disk.inputs(cache, open_url)
     output.mkdir(parents=True)
     try:
-        report = {'version': version,
-                  'tree': base_tree(got[BUNDLE], output/'site'/version),
-                  'source': base_source(got[PAIRED], output/'release'/BASE_NAME),
-                  'rc4': rc4()}
+        tree = base_tree(got[BUNDLE], output/'site'/version, packages)
+        rc4_source = output/BASE_NAME
+        base_source(got[PAIRED], rc4_source)
+        (output/'release').mkdir()
+        made = disk.source(rc4_source, packages, output/'release'/disk.SOURCE_NAME)
+        rc4_source.unlink()
+        disk.copy_sources(packages, output/'disk-source')
+        report = {'version': version, 'tree': tree, 'source': made, 'disk_source': disk.listed(), 'rc4': rc4()}
     except BaseException:
         # Fail closed: leave no partial output behind.
         shutil.rmtree(output)

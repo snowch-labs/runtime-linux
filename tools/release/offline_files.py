@@ -62,7 +62,7 @@ def frame(template, s, v, built, policy_sources, archive_name):
     rows = []
     for name in policy_sources:
         size, pin = built[name]
-        needs = ' It needs <code>complete-corresponding-source.tar.gz</code> as well.' \
+        needs = ' It needs <code>linux-base-source.tar</code> as well.' \
             if policy_sources[name].get('requires') else ''
         rows.append(f'<li><a href="{e(common.download(s, v, name))}" target="_blank" rel="noopener">{e(name)}</a>: '
                     f'{size:,} bytes, SHA-256 <code>{e(pin)}</code>.{needs}</li>')

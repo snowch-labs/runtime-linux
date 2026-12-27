@@ -18,21 +18,21 @@
     "notices/**"
   ],
   "sources": {
-    "complete-corresponding-source.tar.gz": {
-      "title": "Base source: kernel, guest packages, init, emulator, firmware and the RC.4 build",
+    "linux-base-source.tar": {
+      "title": "Base source: kernel, guest packages, init, emulator, firmware and the RC.4 build, with the source of the newer expat package",
       "carried": {
-        "from": "course-and-lab-shared v0.1.0-rc.7, the shared row of its paired source",
-        "size": 790303732,
-        "sha256": "ad14eda8be42ba91b8c35626e9b8aba6dd160884ef2262201fd6e680023a7613"
+        "from": "tools/base/disk.py: the base source of course-and-lab-shared v0.1.0-rc.7, unchanged, with Debian's expat 2.5.0-1+deb12u6 source beside it",
+        "size": 798720000,
+        "sha256": "62c060883a6037de279058fd4b4bff616b7fc77dfcf9cd1daf47f7e343e9ea22"
       }
     },
     "supplement-source.tar": {
       "title": "Supplement source: TinyCC, libtcc1.a and its headers, musl and the session helper, with build and relinking scripts and the GCC start-up code notice",
-      "requires": "complete-corresponding-source.tar.gz"
+      "requires": "linux-base-source.tar"
     },
     "supplement-README.md": {
       "title": "Supplement build and relinking instructions",
-      "requires": "complete-corresponding-source.tar.gz"
+      "requires": "linux-base-source.tar"
     },
     "runtime-linux-source.tar.gz": {
       "title": "This repository at the release commit: runtime modules, capture scripts and their configuration, release tools"
@@ -46,7 +46,7 @@
       "licences": ["GPL-2.0-only"],
       "files": ["linux.bin"],
       "notices": ["licences/notices/linux-image-6.1.0-59-amd64", "NOTICE.txt"],
-      "source": ["complete-corresponding-source.tar.gz"]
+      "source": ["linux-base-source.tar"]
     },
     {
       "name": "init",
@@ -54,7 +54,7 @@
       "licences": ["MIT"],
       "files": ["boot.cpio"],
       "notices": ["INIT-NOTICES.txt", "SETUP-NOTICES.txt", "LICENSE", "licences/notices/tini"],
-      "source": ["complete-corresponding-source.tar.gz"]
+      "source": ["linux-base-source.tar"]
     },
     {
       "name": "guest-base",
@@ -63,16 +63,16 @@
       "licences": ["GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-or-later", "LGPL-2.0-or-later", "LGPL-2.1-or-later", "LGPL-3.0-or-later", "Apache-2.0", "BSD-3-Clause", "BSD-4-Clause", "0BSD", "MIT"],
       "files": ["base.json", "base/*.bin", "packs/*.gz"],
       "notices": ["notices/*", "licences/notices/*", "packages.json", "libraries.json", "obligations.json", "NOTICE.txt", "BUILD.txt"],
-      "source": ["complete-corresponding-source.tar.gz"]
+      "source": ["linux-base-source.tar"]
     },
     {
       "name": "guest-c-dev",
       "title": "C development disk: GCC 12, binutils, make, GDB, Clang and LLVM 14, Python 3.11",
-      "statement": "GCC, binutils and the GCC runtime code are conveyed under GPLv3, with the GCC Runtime Library Exception notices kept.",
+      "statement": "GCC, binutils and the GCC runtime code are conveyed under GPLv3, with the GCC Runtime Library Exception notices kept. The disk is the RC.4 disk with libexpat1 updated to Debian's 2.5.0-1+deb12u6, and with a text file that says where the source is. tools/base/disk.py in runtime-linux-source.tar.gz makes it.",
       "licences": ["GPL-3.0-or-later", "GCC-exception-3.1", "LGPL-2.1-or-later", "Apache-2.0", "LLVM-exception", "Python-2.0", "Sleepycat", "BSD-4-Clause", "MIT"],
       "files": ["c-dev.json", "c-dev/*.bin", "packs/*.gz"],
       "notices": ["licences/c-dev/notices/*", "packages.json", "libraries.json", "NOTICE.txt"],
-      "source": ["complete-corresponding-source.tar.gz"]
+      "source": ["linux-base-source.tar", "runtime-linux-source.tar.gz"]
     },
     {
       "name": "emulator",
@@ -80,7 +80,7 @@
       "licences": ["BSD-2-Clause", "MIT", "Apache-2.0", "LLVM-exception"],
       "files": ["v86.wasm", "libv86.mjs"],
       "notices": ["licences/emulator/*", "licences/emulator/rust/**", "licences/incorporated/*"],
-      "source": ["complete-corresponding-source.tar.gz"]
+      "source": ["linux-base-source.tar"]
     },
     {
       "name": "firmware",
@@ -88,7 +88,7 @@
       "licences": ["LGPL-3.0-or-later", "GPL-3.0-or-later"],
       "files": ["seabios.bin", "vgabios.bin"],
       "notices": ["licences/emulator/seabios/*"],
-      "source": ["complete-corresponding-source.tar.gz"]
+      "source": ["linux-base-source.tar"]
     },
     {
       "name": "runtime-modules",
@@ -102,11 +102,11 @@
     },
     {
       "name": "rc4-profiles",
-      "title": "The RC.4 profile loader, unchanged",
+      "title": "The RC.4 profile loader, with the checksums of this version's disk",
       "licences": ["MIT"],
       "files": ["profiles.mjs"],
       "notices": ["LICENSE"],
-      "source": ["complete-corresponding-source.tar.gz"]
+      "source": ["linux-base-source.tar", "runtime-linux-source.tar.gz"]
     },
     {
       "name": "supplement",
@@ -146,7 +146,7 @@
       "licences": ["MIT", "LGPL-2.1-or-later"],
       "files": ["prepared.gz"],
       "notices": ["LICENSE"],
-      "source": ["runtime-linux-source.tar.gz", "complete-corresponding-source.tar.gz"]
+      "source": ["runtime-linux-source.tar.gz", "linux-base-source.tar"]
     },
     {
       "name": "snapshot",

@@ -59,7 +59,8 @@ function method(env = process.env) {
 
 // Where the snapshot's source can be had before a release exists: the
 // supplement source file uploaded by the same run (pinned in
-// tools/supplement/source.sha256), the rc.4 base source asset, and this
+// tools/supplement/source.sha256) with the newer guest package's source, the
+// rc.4 base source asset, and this
 // repository at the capture commit, with the rc.4 notices and licence texts.
 function sources(commit, env = process.env) {
   const pin = fs.readFileSync(path.join(ROOT, 'tools/supplement/source.sha256'), 'utf8').trimEnd().split('  ');
@@ -74,8 +75,10 @@ function sources(commit, env = process.env) {
     supplement: {artifact: 'supplement-source', file: pin[1], bytes: made?.bytes ?? null, sha256: pin[0],
       readme: 'supplement-README.md', url: env.CAPTURE_SUPPLEMENT_URL || null},
     base: base?.rc4?.source ?? null,
-    // The same bytes, gzipped, as the runtime release will carry them.
+    // The release's base source: the same bytes, gzipped, and the source of the newer guest package.
     base_release_file: base?.source ?? null,
+    // That package's source files, which the workflow puts in the supplement artifact as well.
+    disk: base?.disk_source ?? null,
     repository: commit ? {commit, tree: github + '/tree/' + commit, archive: github + '/archive/' + commit + '.tar.gz'} : null,
     notices: base?.rc4?.notices ?? null,
     licences: base?.rc4?.licences ?? null,
@@ -85,7 +88,8 @@ function sources(commit, env = process.env) {
 // The fields a workflow run must fill. Throws on the first one missing.
 function requireSources(list) {
   for (const [key, value] of [['supplement.url', list.supplement.url], ['supplement.bytes', list.supplement.bytes],
-    ['base', list.base], ['base_release_file', list.base_release_file], ['repository', list.repository],
+    ['base', list.base], ['base_release_file', list.base_release_file],
+    ['disk', list.disk], ['repository', list.repository],
     ['notices', list.notices], ['licences', list.licences]])
     assert.ok(value !== null && value !== undefined, 'Source list: ' + key + ' is missing');
   return list;

@@ -5,8 +5,8 @@ Inputs, each checked, failing closed:
 - TREE: the sealed version folder from tools/capture (stage.cjs stage()),
   which must match its own SHA256SUMS;
 - BUILD: the folder tools/supplement/build.sh wrote;
-- BASE: the base source, complete-corresponding-source.tar.gz from
-  tools/base/assemble.py, which must match its carried pin;
+- BASE: the base source, linux-base-source.tar from tools/base/assemble.py,
+  which must match its pin in components.json;
 - VERSION and COMMIT, the release commit;
 - SNAPSHOT: the reviewed SHA-256 and size of prepared.gz. The tree's
   snapshot, and the binding in profile-data.mjs, must have exactly these.

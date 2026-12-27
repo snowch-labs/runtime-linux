@@ -249,8 +249,10 @@ def reviewed(report, snap, run=None, now=None, pin=SUPPLEMENT_PIN):
             'The capture source list does not name the pinned supplement source of its run')
     rc4 = assemble.rc4()
     require(sources.get('base') == rc4['source']
-            and sources.get('base_release_file') == {'name': assemble.BASE_NAME, 'bytes': assemble.BASE[0],
-                                                     'sha256': assemble.BASE[1]},
+            and sources.get('base_release_file') == {'name': assemble.disk.SOURCE_NAME,
+                                                     'bytes': assemble.disk.SOURCE[0],
+                                                     'sha256': assemble.disk.SOURCE[1]}
+            and sources.get('disk') == assemble.disk.listed(),
             'The capture source list names another base source')
     require(sources.get('notices') == rc4['notices'] and sources.get('licences') == rc4['licences'],
             'The capture source list names other rc.4 notices or licence texts')

@@ -24,8 +24,9 @@ const assert = require('node:assert/strict');
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const ROOT = path.resolve(__dirname, '../..');
-// The RC.4 loader. Its inventory and pack layout are read as data, never run.
-const PROFILES = '8518756772e01c48e669c0fa56d15e987de8b570ea97b3bbb46a56993429a34d';
+// The RC.4 loader with the checksums of the disk that tools/base/disk.py makes, which pins it too.
+// Its inventory and pack layout are read as data, never run.
+const PROFILES = '6199111f2d85e750cbf7447883ec7ca03f2aff7e1d71612b0fcad92db7298468';
 const NUMBER = '(?:0|[1-9][0-9]*)';
 const VERSION = new RegExp(`^v${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-rc\\.${NUMBER})?$`);
 // Served beside the base files. session.mjs and ping.mjs are copies listed in
@@ -132,7 +133,7 @@ function writeSums(dir) {
   return sha(fs.readFileSync(path.join(dir, 'SHA256SUMS')));
 }
 
-// A const line of the RC.4 profiles.mjs, read as JSON.
+// A const line of profiles.mjs, read as JSON.
 function config(profiles, key) {
   const line = profiles.toString().split('\n').find((row) => row.startsWith('const ' + key + ' = '));
   assert.ok(line && line.endsWith(';'), 'Missing ' + key);
@@ -192,7 +193,7 @@ function auditDisks(dir, manifest) {
 function overlay(dir, version, source = path.join(ROOT, 'runtime'), pin = PROFILES) {
   verifyTree(dir);
   const profiles = fs.readFileSync(path.join(dir, 'profiles.mjs'));
-  assert.equal(sha(profiles), pin, 'Unexpected RC.4 profiles.mjs');
+  assert.equal(sha(profiles), pin, 'Unexpected profiles.mjs');
   const inventory = config(profiles, 'inventory');
   const packs = config(profiles, 'packs');
   const manifestBytes = fs.readFileSync(path.join(dir, 'c-dev.json'));

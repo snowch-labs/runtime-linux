@@ -108,7 +108,10 @@ review.
 
 `tools/base/assemble.py` builds the runtime's base tree and base source
 from the RC.4 offline bundle and the RC.7 paired source, checked against
-the sizes and SHA-256 pinned in that file. `tools/supplement/build.sh`
+the sizes and SHA-256 pinned in that file. `tools/base/disk.py` updates one
+Debian package on the C development disk and writes the disk, its checksums
+and the base source again, each checked against a pin. It needs
+squashfs-tools 4.6.1. `tools/supplement/build.sh`
 rebuilds TinyCC and the session helper in Docker. Together they download
 about 2 GB, so the unit tests use small fixtures instead. The
 [Base assembly](.github/workflows/base-assembly.yml) workflow runs the
@@ -159,7 +162,8 @@ as the artifact `supplement-source`. Only then does it capture; if every
 step passes it uploads the artifact `snapshot`: `prepared.gz` and the
 capture report `capture.json`, with the snapshot's method, SHA-256,
 size, commit, sealed tree digest, tool versions, the state scan, and the
-source list: that artifact's URL, the rc.4 base source asset, this
+source list: that artifact's URL, the source files of the newer guest
+package in it (`tools/base/disk.py`), the rc.4 base source asset, this
 repository's archive at the commit, and the rc.4 notices and licence
 texts. A workflow capture fails if any of these is missing or a link does
 not answer. The method is `warm-gcc` by default, the owner's choice while
