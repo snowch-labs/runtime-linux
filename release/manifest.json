@@ -1,12 +1,1 @@
-{
-  "version": "v0.2.0-rc.5",
-  "title": "runtime-linux v0.2.0-rc.5",
-  "notes": "notes/v0.2.0-rc.5.md",
-  "expect": {
-    "snapshot": {
-      "run": 52177616998,
-      "sha256": "16f931dc2f58ddaf9cec9fed43a70c07cd23f56c0ffc300ce58911c571f079aa",
-      "size": 26072178
-    }
-  }
-}
+null
