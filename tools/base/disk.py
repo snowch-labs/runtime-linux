@@ -23,6 +23,9 @@ It then writes what depends on the image: the blocks, c-dev.json, the packs
 that boot reads, the pins in profiles.mjs and the package's row in
 packages.json. The base disk, the kernel and the boot archive stay as they are.
 
+To put a library of your own on the disk of a released version, see
+SOURCE-README.md: `disk.py RUNTIME ROOT` writes the changed files into it.
+
 The base source of RC.4 has the old package's source. So source() makes one new
 file, linux-base-source.tar, with that file unchanged and the new package's
 source beside it.
@@ -35,6 +38,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zlib
@@ -85,7 +89,7 @@ IMAGE = (215625728, '46fa2f5e330be63fac2687085301b4cd72e9e315c085a2f79d82596a91e
 # pins this file as well.
 PROFILES = '6199111f2d85e750cbf7447883ec7ca03f2aff7e1d71612b0fcad92db7298468'
 SOURCE_NAME = 'linux-base-source.tar'
-SOURCE = (798720000, '62c060883a6037de279058fd4b4bff616b7fc77dfcf9cd1daf47f7e343e9ea22')
+SOURCE = (798720000, '9adee73a8263ccd4a6898dcacabeaf1cf3cf38249f4f6fa9d5cb4f4e36b22fa4')
 README = 'SOURCE-README.md'
 
 
@@ -221,6 +225,27 @@ def write_blocks(runtime, image):
     (runtime/'profiles.mjs').write_text(text)
 
 
+def write_data(runtime):
+    """profile-data.mjs from profiles.mjs, as overlay() in tools/capture/stage.cjs writes it. loader.mjs reads it.
+
+    A snapshot belongs to the disk that it was made with. So this leaves out the row that names one, and Linux boots
+    without it."""
+    text = (runtime/'profiles.mjs').read_text()
+    inventory, packs = constant(text, 'inventory')[1], constant(text, 'packs')[1]
+    inventory['/loader.mjs'] = {'sha256': file_sha(runtime/'loader.mjs')}
+    (runtime/'profile-data.mjs').write_text(f'export const inventory={json.dumps(inventory)},packs={json.dumps(packs)};')
+
+
+def put(runtime, root):
+    """Write the files under root as the C disk of a released version folder. For a disk of your own."""
+    require(all((runtime/name).is_file() for name in ('c-dev.json', 'profiles.mjs', 'loader.mjs')) and (root/'usr').is_dir(),
+            'RUNTIME is a version folder with loader.mjs, and ROOT the unpacked disk')
+    with tempfile.TemporaryDirectory(dir=runtime.parent) as tmp:
+        write_image(root, Path(tmp)/'image')
+        write_blocks(runtime, Path(tmp)/'image')
+    write_data(runtime)
+
+
 def write_packages(runtime):
     """The package's row in packages.json."""
     rows = json.loads((runtime/'packages.json').read_text())
@@ -283,3 +308,9 @@ def copy_sources(got, folder):
     folder.mkdir(parents=True)
     for name in SOURCES:
         shutil.copyfile(got[name], folder/name)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        raise SystemExit('Usage: disk.py RUNTIME ROOT. See SOURCE-README.md.')
+    put(Path(sys.argv[1]), Path(sys.argv[2]))

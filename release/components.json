@@ -23,7 +23,7 @@
       "carried": {
         "from": "tools/base/disk.py: the base source of course-and-lab-shared v0.1.0-rc.7, unchanged, with Debian's expat 2.5.0-1+deb12u6 source beside it",
         "size": 798720000,
-        "sha256": "62c060883a6037de279058fd4b4bff616b7fc77dfcf9cd1daf47f7e343e9ea22"
+        "sha256": "9adee73a8263ccd4a6898dcacabeaf1cf3cf38249f4f6fa9d5cb4f4e36b22fa4"
       }
     },
     "supplement-source.tar": {
