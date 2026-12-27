@@ -13,6 +13,8 @@ publishes or deploys.
 - The folder `tools/supplement/build.sh` wrote.
 - The base source, `linux-base-source.tar`, from `tools/base/assemble.py`.
   It must have the size and SHA-256 in `release/components.json`.
+- The add-ons of files beside the runtime, as `addon.py` downloaded them. They
+  must match `release/addons.json` and the pins in `release/components.json`.
 - The version and the release commit.
 - The reviewed snapshot: the SHA-256 and size of `prepared.gz`. The tree's
   `prepared.gz` and the binding in `profile-data.mjs` must name exactly
@@ -27,7 +29,9 @@ The runtime's address comes from one setting, `release/site.json`.
   page replaces the RC.4 `index.html`. The supplement's licence texts and
   notices go under `licences/supplement/` and `notices/supplement/`: the
   GPL and LGPL texts, TinyCC's Debian copyright file, musl's COPYRIGHT,
-  `GCC-RUNTIME-NOTICE.txt` and `GCC-exception-3.1.txt`. The offline
+  `GCC-RUNTIME-NOTICE.txt` and `GCC-exception-3.1.txt`. Each add-on's files go
+  into a folder of its name, its notices under `licences/`, and a second copy
+  of its source files under `sources/`. The offline
   files from `offline/` come next (`offline_files.py`): `sw.js` copied,
   `frame.mjs` with the directions comment first, and `frame.html` with
   the version and the source links filled in. The check fails if
@@ -51,6 +55,12 @@ The runtime's address comes from one setting, `release/site.json`.
     It is the source of the runtime modules, of the terminal helper in the
     snapshot (`runtime/console.c`) and of the snapshot's capture scripts and
     configuration.
+  - The source files of each add-on, byte for byte as on the release that built
+    it, and a README of this repository (`addons/`). An archive with files taken
+    out has the list beside it, and the build checks that none of them is in the
+    archive. zlib's archive comes whole from that release, and `addon.py` keeps only
+    the files at its top, which are all that the build uses. No component with a licence that asks for the full source may name
+    such an archive.
 - `release/`: `inventory.json`, `SHA256SUMS` and
   `runtime-linux-<version>-offline.tar`.
 
@@ -79,12 +89,28 @@ cross-site requests. The loader restores the snapshot from any
 ## Run
 
 ```sh
-python3 -B tools/release/make.py TREE BUILD BASE VERSION COMMIT SNAPSHOT_SHA256 SNAPSHOT_SIZE OUTPUT
+python3 -B tools/release/addon.py ADDONS CACHE
+python3 -B tools/release/make.py TREE BUILD BASE ADDONS VERSION COMMIT SNAPSHOT_SHA256 SNAPSHOT_SIZE OUTPUT
 python3 -B -m unittest discover -s tools/release
 ```
 
 The unit tests use small fixtures and the file names of a real sealed
 tree in `testdata/tree-names.txt`.
+
+## Add-ons
+
+`release/addons.json` names the release of another repository of the project
+that built an add-on, and each of its files by size and SHA-256. `addon.py`
+takes the files and notices from the offline archive there, and the source
+files from the release itself, all without credentials. The site of that
+repository can drop a version, so it is not used. A retired version loses its
+offline archive too. So before `runtime-gpu` retires the version that
+`addons.json` names, no release here may be waiting that needs it.
+
+Today there is one, `gpu`. Its library holds small pieces of GCC and glibc.
+Their source is in `linux-base-source.tar`, because the C development disk has the same versions
+(contract decision 57). A disk with other versions of them needs that source
+added, or the library built again.
 
 ## Release workflows
 

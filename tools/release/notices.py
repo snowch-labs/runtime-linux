@@ -42,13 +42,13 @@ def link(href, text):
 
 
 def file_list(names):
-    """Names relative to the version folder, grouped by folder. Large folders fold."""
+    """Names relative to the version folder, grouped by folder. Large folders fold. A copy of a source file is a link."""
     groups = {}
     for name in names:
         groups.setdefault(str(PurePosixPath(name).parent), []).append(name)
     out = []
     for folder, items in groups.items():
-        listed = ', '.join(f'<code>{e(n)}</code>' for n in items)
+        listed = ', '.join(link(n, n) if n.startswith('sources/') else f'<code>{e(n)}</code>' for n in items)
         if len(items) > FOLD:
             out.append(f'<details><summary>{e(folder)}/: {len(items)} files</summary><p>{listed}</p></details>')
         else:
@@ -75,6 +75,13 @@ def source_link(s, v, name, sources, spec):
     label = f' <span class="label">{REQUIRES}</span>' if spec.get('requires') else ''
     return (f'<li>{link(common.download(s, v, name), name)}{label}<br>'
             f'{size:,} bytes, SHA-256 <code>{e(pin)}</code></li>')
+
+
+def removed_note(s, v, spec):
+    """Beside an archive with files taken out, the list of them."""
+    if 'removed' not in spec:
+        return ''
+    return f'<br>Files taken out: {link(common.download(s, v, spec["removed"]), spec["removed"])}'
 
 
 def page(s, v, commit, rows, texts, policy_sources, sources):
@@ -105,7 +112,8 @@ def page(s, v, commit, rows, texts, policy_sources, sources):
             f'<td><ul>{src}</ul></td></tr>')
     files = '\n'.join(
         f'<tr><td>{link(common.download(s, v, n), n)}'
-        f'{" <span class=label>" + REQUIRES + "</span>" if policy_sources[n].get("requires") else ""}</td>'
+        f'{" <span class=label>" + REQUIRES + "</span>" if policy_sources[n].get("requires") else ""}'
+        f'{removed_note(s, v, policy_sources[n])}</td>'
         f'<td>{e(policy_sources[n]["title"])}</td><td>{sources[n][0]:,}</td><td><code>{e(sources[n][1])}</code></td></tr>'
         for n in policy_sources)
     used = sorted({i for c in rows for i in c['licences']})

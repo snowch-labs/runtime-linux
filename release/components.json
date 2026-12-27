@@ -36,6 +36,59 @@
     },
     "runtime-linux-source.tar.gz": {
       "title": "This repository at the release commit: runtime modules, capture scripts and their configuration, release tools"
+    },
+    "gpgpu-sim-c3eeb6d-files-removed.tar.gz": {
+      "title": "Simulated GPU: GPGPU-Sim, commit c3eeb6d, with files taken out",
+      "carried": {
+        "from": "the release runtime-gpu-v0.1.0-rc.4 of snowch-labs/runtime-gpu",
+        "size": 605782,
+        "sha256": "b0c77daac5dc34dd4540fd34150590233cdb61820ab8439aefc148f50de73c42"
+      },
+      "removed": "gpgpu-sim-files-removed.txt"
+    },
+    "gpgpu-sim-files-removed.txt": {
+      "title": "Simulated GPU: the files taken out of the GPGPU-Sim archive, with the reasons",
+      "carried": {
+        "from": "the release runtime-gpu-v0.1.0-rc.4 of snowch-labs/runtime-gpu",
+        "size": 21474,
+        "sha256": "684024b777f865881a04ac5ed4897e3e116e362c76ea04c2d2d990ed6d7ac735"
+      }
+    },
+    "zlib-1.3.1-files-removed.tar": {
+      "title": "Simulated GPU: zlib 1.3.1, with files taken out",
+      "carried": {
+        "from": "zlib-1.3.1.tar.gz of the release runtime-gpu-v0.1.0-rc.4 of snowch-labs/runtime-gpu, shortened by tools/release/addon.py",
+        "size": 1392640,
+        "sha256": "4f079718bbbf31b9fa4f25a696547e5f5fda779990b39506fdcf9d13d65090ee"
+      },
+      "removed": "zlib-files-removed.txt"
+    },
+    "zlib-files-removed.txt": {
+      "title": "Simulated GPU: the files taken out of the zlib archive, with the reasons",
+      "carried": {
+        "from": "tools/release/addon.py, which writes it with the shortened archive",
+        "size": 6821,
+        "sha256": "a17b9fcfdea215c6b36c386978a92e265be2c83fb4204ae506d2e367720ffa4f"
+      }
+    },
+    "runtime-gpu-source.tar.gz": {
+      "title": "Simulated GPU: the source of runtime-gpu v0.1.0-rc.4, where it was built, with the parsers that Bison and Flex wrote and the link map of the library",
+      "carried": {
+        "from": "the release runtime-gpu-v0.1.0-rc.4 of snowch-labs/runtime-gpu",
+        "size": 1140891,
+        "sha256": "c1fcb56c1940690553d94d627c91d645a1d1b70e59d047d234dc7c03f5cded52"
+      }
+    },
+    "linked-objects.txt": {
+      "title": "Simulated GPU: which object files are inside the library",
+      "carried": {
+        "from": "the release runtime-gpu-v0.1.0-rc.4 of snowch-labs/runtime-gpu",
+        "size": 58483,
+        "sha256": "64b497236f822e0cdd03838bc881685352442bc0c037627d4d081a0860022d67"
+      }
+    },
+    "simulated-gpu-README.md": {
+      "title": "Simulated GPU: which source belongs to it, how to build it again and how to use a changed one"
     }
   },
   "components": [
@@ -157,6 +210,78 @@
       "files": ["prepared.gz"],
       "notices": [],
       "source": ["runtime-linux-source.tar.gz"]
+    },
+    {
+      "name": "gpu-programs",
+      "title": "Add-on, simulated GPU: the build command gpucc, the header gpu.h and the object gpu-direct.o, for C++ programs in Linux",
+      "statement": "Our own files, from runtime-gpu v0.1.0-rc.4, written with AI tools from NVIDIA's public CUDA C++ Programming Guide and list of error numbers, and from the code that Clang 14 makes. runtime/recipes/gpgpu-sim-linux/README.md in runtime-gpu-source.tar.gz says more, and what is not known. gpucc is under MIT. gpu.h and gpu-direct.o go into every program and are under MIT-0, which asks for no notice. This project is independent: NVIDIA did not make, approve or support it. \"CUDA\" and \"NVIDIA\" only describe what is taught.",
+      "licences": ["MIT", "MIT-0"],
+      "files": ["gpu/gpucc", "gpu/gpu.h", "gpu/gpu-direct.o"],
+      "notices": ["licences/gpu/MIT.txt", "licences/gpu/MIT-0.txt"],
+      "source": ["runtime-gpu-source.tar.gz", "simulated-gpu-README.md"]
+    },
+    {
+      "name": "gpu-driver-layer",
+      "title": "Add-on, simulated GPU: the driver layer around the simulator, in the library",
+      "statement": "We wrote it, with AI tools, from a written specification. It is not NVIDIA's driver. docs/clean-room in runtime-gpu-source.tar.gz says how it was written and what is not known.",
+      "licences": ["MIT"],
+      "files": ["gpu/libsimulated-gpu.so"],
+      "notices": ["licences/gpu/MIT.txt"],
+      "source": ["runtime-gpu-source.tar.gz", "simulated-gpu-README.md"]
+    },
+    {
+      "name": "gpu-simulator",
+      "title": "Add-on, simulated GPU: GPGPU-Sim, commit c3eeb6d, with 26 patches, as a library for x86-64 Linux, and its settings",
+      "statement": "Changed: the patches are in runtime/recipes/gpgpu-sim/patches and runtime/recipes/gpgpu-sim-linux/patches of runtime-gpu-source.tar.gz. The settings are the ones for SM80_A100, made smaller. They are not a model of that product, and times say nothing about a real GPU. Files taken out: the list beside the source archive names each one with the reason.",
+      "licences": ["BSD-3-Clause", "BSD-2-Clause", "MIT"],
+      "files": ["gpu/libsimulated-gpu.so", "gpu/gpgpusim.config"],
+      "notices": ["licences/gpu/gpgpu-sim.txt", "licences/gpu/MIT.txt"],
+      "source": ["gpgpu-sim-c3eeb6d-files-removed.tar.gz", "gpgpu-sim-files-removed.txt", "runtime-gpu-source.tar.gz", "simulated-gpu-README.md", "linked-objects.txt"]
+    },
+    {
+      "name": "gpu-parsers",
+      "title": "Add-on, simulated GPU: the parsers and scanners that GNU Bison and Flex wrote from GPGPU-Sim's grammars, in the library",
+      "statement": "The parsers are under GPL-3.0-or-later with the Bison exception 2.2, which lets us hand them on inside the library under its own terms. The written files are in runtime/generated-linux of runtime-gpu-source.tar.gz. Flex puts no terms on what it writes.",
+      "licences": ["Bison-exception-2.2"],
+      "files": ["gpu/libsimulated-gpu.so"],
+      "notices": ["licences/gpu/bison.txt", "licences/gpu/flex.txt"],
+      "source": ["gpgpu-sim-c3eeb6d-files-removed.tar.gz", "gpgpu-sim-files-removed.txt", "runtime-gpu-source.tar.gz", "simulated-gpu-README.md"]
+    },
+    {
+      "name": "gpu-zlib",
+      "title": "Add-on, simulated GPU: zlib 1.3.1, in the library",
+      "statement": "Unchanged. Files taken out of the source archive: the build does not use them, and the list beside it names each one.",
+      "licences": ["Zlib"],
+      "files": ["gpu/libsimulated-gpu.so"],
+      "notices": ["licences/gpu/zlib.txt"],
+      "source": ["zlib-1.3.1-files-removed.tar", "zlib-files-removed.txt", "linked-objects.txt", "simulated-gpu-README.md"]
+    },
+    {
+      "name": "gpu-gcc",
+      "title": "Add-on, simulated GPU: pieces of GCC 12.2.0 (Debian 12.2.0-14+deb12u1) in the library: start-up code, and code from the headers of the C++ library",
+      "statement": "Unchanged. For these pieces we rely on the GCC Runtime Library Exception. Single headers also hold notices of Hewlett-Packard, Silicon Graphics and Boost. The C++ library itself is not inside: the library loads the one on the disk. The C development disk has the same version of GCC, so its source is in the base source.",
+      "licences": ["GPL-3.0-or-later", "GCC-exception-3.1", "BSL-1.0"],
+      "files": ["gpu/libsimulated-gpu.so"],
+      "notices": ["licences/gpu/gcc-and-glibc.txt", "licences/gpu/GPL-3.0.txt"],
+      "source": ["linux-base-source.tar", "simulated-gpu-README.md", "linked-objects.txt"]
+    },
+    {
+      "name": "gpu-glibc",
+      "title": "Add-on, simulated GPU: two small objects of the GNU C Library 2.36 (Debian 2.36-9+deb12u15) in the library: crti.o and crtn.o",
+      "statement": "Unchanged. Their own notice permits linking them into any program. The C library itself is not inside. The C development disk has the same version, so its source is in the base source.",
+      "licences": ["LGPL-2.1-or-later"],
+      "files": ["gpu/libsimulated-gpu.so"],
+      "notices": ["licences/gpu/gcc-and-glibc.txt", "licences/gpu/LGPL-2.1.txt"],
+      "source": ["linux-base-source.tar", "simulated-gpu-README.md", "linked-objects.txt"]
+    },
+    {
+      "name": "gpu-source",
+      "title": "Add-on, simulated GPU: a second copy of its own source files, served beside it",
+      "statement": "The same bytes as the source files of these names on the release page. The source of GCC and glibc is only on the release page, in linux-base-source.tar.",
+      "licences": ["MIT", "MIT-0", "BSD-3-Clause", "BSD-2-Clause", "Zlib", "Bison-exception-2.2"],
+      "files": ["sources/gpu/*"],
+      "notices": ["licences/gpu/*"],
+      "source": ["gpgpu-sim-c3eeb6d-files-removed.tar.gz", "gpgpu-sim-files-removed.txt", "zlib-1.3.1-files-removed.tar", "zlib-files-removed.txt", "runtime-gpu-source.tar.gz", "linked-objects.txt", "simulated-gpu-README.md"]
     }
   ]
 }

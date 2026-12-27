@@ -1,0 +1,106 @@
+{
+ "about": "Add-ons of files beside the runtime that another repository of the project built and published. tools/release/addon.py takes each file from the release named here and checks its size and SHA-256. The pins of the source files are in release/components.json. Another version of these files is a new binary: it needs its own licensing review.",
+ "addons": {
+  "gpu": {
+   "from": {
+    "repository": "snowch-labs/runtime-gpu",
+    "tag": "runtime-gpu-v0.1.0-rc.4",
+    "archive": {
+     "name": "runtime-gpu-v0.1.0-rc.4-offline.tar",
+     "size": 474480640,
+     "sha256": "5b08727f1584ba9faded38b213aab9521c2c8186013291c9e24915951628aa91"
+    },
+    "folder": "runtime-gpu-v0.1.0-rc.4/runtime-gpu/v0.1.0-rc.4/"
+   },
+   "files": {
+    "gpu/libsimulated-gpu.so": {
+     "from": "linux/libsimulated-gpu.so",
+     "size": 2636632,
+     "sha256": "29553c95142142440a4ab4e861be008438e49c09ecb6d7d8827a20958fce9c1e"
+    },
+    "gpu/gpgpusim.config": {
+     "from": "linux/gpgpusim.config",
+     "size": 3486,
+     "sha256": "c92f570f7b61ae3674cba852cbfeb78c935084b02c4bb2b2b6e573be59490637"
+    },
+    "gpu/gpucc": {
+     "from": "linux/gpucc",
+     "size": 2986,
+     "sha256": "e0974dd1531925168633823c13438a05c347c81e159c8fcc3520464a55896a71"
+    },
+    "gpu/gpu.h": {
+     "from": "linux/gpu.h",
+     "size": 7457,
+     "sha256": "fe9f2389a8ed0027951b6a68d6acd47c1d1a7ea1e6ebed6a38185f2cfe0aefea"
+    },
+    "gpu/gpu-direct.o": {
+     "from": "linux/gpu-direct.o",
+     "size": 22944,
+     "sha256": "9d938e73e49574ab70d01b3b82a0303e4ab4c1327e435bbf6b139af47c417c45"
+    },
+    "licences/gpu/GPL-3.0.txt": {
+     "from": "licences/linux/GPL-3.0.txt",
+     "size": 35149,
+     "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    "licences/gpu/LGPL-2.1.txt": {
+     "from": "licences/linux/LGPL-2.1.txt",
+     "size": 26521,
+     "sha256": "592987e8510228d546540b84a22444bde98e48d03078d3b2eefcd889bec5ce8c"
+    },
+    "licences/gpu/MIT-0.txt": {
+     "from": "licences/linux/MIT-0.txt",
+     "size": 915,
+     "sha256": "67569c0ff5d7a433cda50a44cb6ca8d7cad01d189182192954b985d22ad5c7d0"
+    },
+    "licences/gpu/MIT.txt": {
+     "from": "licences/linux/MIT.txt",
+     "size": 1073,
+     "sha256": "89b9a52a43577e6aa215eeea3abf69008130d744bee3040ef6bf7e401072969b"
+    },
+    "licences/gpu/bison.txt": {
+     "from": "licences/linux/bison.txt",
+     "size": 1830,
+     "sha256": "ebd9aada3e2b89c475b5636b13755c3dedc2f50159f2ae0a44439c6f470ac559"
+    },
+    "licences/gpu/flex.txt": {
+     "from": "licences/linux/flex.txt",
+     "size": 444,
+     "sha256": "3370d707950f76e1812a0b7258e1c21e9126ed732a5906ac79beae3084379010"
+    },
+    "licences/gpu/gcc-and-glibc.txt": {
+     "from": "licences/linux/gcc-and-glibc.txt",
+     "size": 16677,
+     "sha256": "e93442c7a2ee1de31768be47248677bf5db7b7efbd44ade56d8de5c537931b07"
+    },
+    "licences/gpu/gpgpu-sim.txt": {
+     "from": "licences/linux/gpgpu-sim.txt",
+     "size": 25473,
+     "sha256": "8a3d909ce375466c6a52a9b164581c075628d63431171934df39f4efebb7ee15"
+    },
+    "licences/gpu/zlib.txt": {
+     "from": "licences/linux/zlib.txt",
+     "size": 1238,
+     "sha256": "d250dbb33a9fe1f9475fa4ef84bd46fa964a64b85fec9bbd3afc6ec6ef4d2e5c"
+    }
+   },
+   "sources": [
+    "gpgpu-sim-c3eeb6d-files-removed.tar.gz",
+    "gpgpu-sim-files-removed.txt",
+    "runtime-gpu-source.tar.gz",
+    "linked-objects.txt"
+   ],
+   "cut": {
+    "zlib-1.3.1-files-removed.tar": {
+     "from": "zlib-1.3.1.tar.gz",
+     "size": 1512791,
+     "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+     "list": "zlib-files-removed.txt",
+     "original": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+     "reason": "The build does not use them. Some, in contrib, are the work of others under terms of their own."
+    }
+   },
+   "readme": "simulated-gpu-README.md"
+  }
+ }
+}

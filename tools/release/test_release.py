@@ -18,6 +18,7 @@ from unittest import mock
 import urllib.error
 import urllib.request
 
+import addon
 import archive
 import common
 import fixtures as fx
@@ -84,12 +85,20 @@ class Patterns(unittest.TestCase):
         self.assertFalse(inv.pattern('a.b').fullmatch('axb'))
 
 
+def real_names():
+    """The files of a real sealed tree, and of the add-ons."""
+    names = (HERE/'testdata'/'tree-names.txt').read_text().split()
+    for name, spec in addon.read().items():
+        names += [*spec['files'], *(f'sources/{name}/{n}' for n in [*addon.names(spec), spec['readme']])]
+    return names
+
+
 class RealPolicy(unittest.TestCase):
     """The committed policy files against the file names of a real sealed tree."""
 
     def test_policy_covers_the_real_tree(self):
         p, texts = inv.policy()
-        names = (HERE/'testdata'/'tree-names.txt').read_text().split()
+        names = real_names()
         names = sorted(set(names) | set(sources.IN_TREE.values()) | {'index.html'}, key=common.by_parts)
         rows, kinds = inv.components(p, texts, names)
         runtime = {n for n, k in kinds.items() if k == 'runtime'}
@@ -105,7 +114,7 @@ class RealPolicy(unittest.TestCase):
 
     def test_supplement_rows(self):
         p, texts = inv.policy()
-        names = (HERE/'testdata'/'tree-names.txt').read_text().split()
+        names = real_names()
         names = sorted(set(names) | set(sources.IN_TREE.values()) | {'index.html'}, key=common.by_parts)
         rows = {c['name']: c for c in inv.components(p, texts, names)[0]}
         self.assertNotIn('compiler-channel.mjs', names)
@@ -149,7 +158,7 @@ class RealPolicy(unittest.TestCase):
 
     def test_later_offline_files_need_no_redesign(self):
         p, texts = inv.policy()
-        names = (HERE/'testdata'/'tree-names.txt').read_text().split()
+        names = real_names()
         names = sorted(set(names) | set(sources.IN_TREE.values()) | {'index.html', 'sw.js', 'frame.html',
                                                                       'frame.mjs', 'offline-manifest.json'})
         rows, kinds = inv.components(p, texts, names)
@@ -425,6 +434,180 @@ class Sources(Temp):
             self.assertIn(f'runtime-linux-{commit}/AGENTS.md', t.getnames())
 
 
+class Addon(Temp):
+    """An add-on of files beside the runtime, from another release to the version folder."""
+
+    def archive(self, name, files):
+        with tarfile.open(self.tmp/name, 'w:gz' if name.endswith('.gz') else 'w') as tar:
+            for path, data in files.items():
+                item = tarfile.TarInfo(path)
+                item.size = len(data)
+                tar.addfile(item, io.BytesIO(data))
+        return (self.tmp/name).read_bytes()
+
+    def setUp(self):
+        super().setUp()
+        self.listed = b'Taken out:\n\n    lib/secret.h\n'
+        cut = self.archive('sim-files-removed.tar.gz', {'sim/FILES-REMOVED.txt': self.listed, 'sim/a.c': b'code'})
+        self.files = {'linux/lib.so': b'library', 'licences/linux/MIT-0.txt': b'no notice'}
+        box = self.archive('other-offline.tar', {'top/' + n: d for n, d in {**self.files, 'worker.mjs': b'x'}.items()})
+        self.sources = {'sim-files-removed.tar.gz': cut, 'sim-files-removed.txt': self.listed}
+
+        def pin(data):
+            return {'size': len(data), 'sha256': fx.sha(data)}
+        self.addons = {'gpu': {
+            'from': {'repository': 'snowch-labs/other', 'tag': 'other-v1', 'folder': 'top/',
+                     'archive': {'name': 'other-offline.tar', **pin(box)}},
+            'files': {'gpu/lib.so': {'from': 'linux/lib.so', **pin(b'library')},
+                      'licences/gpu/MIT-0.txt': {'from': 'licences/linux/MIT-0.txt', **pin(b'no notice')}},
+            'sources': list(self.sources), 'cut': {}, 'readme': 'gpu-README.md'}}
+        policy = copy.deepcopy(fx.POLICY)
+        policy['sources'].update({n: {'title': n, 'carried': {'from': 'test', **pin(d)}} for n, d in self.sources.items()})
+        policy['sources']['sim-files-removed.tar.gz']['removed'] = 'sim-files-removed.txt'
+        policy['sources']['gpu-README.md'] = {'title': 'Steps'}
+        policy['components'] += [
+            {'name': 'gpu', 'title': 'GPU', 'licences': ['MIT-0'], 'files': ['gpu/lib.so'], 'notices': ['licences/gpu/MIT-0.txt'],
+             'source': [*self.sources, 'gpu-README.md']},
+            {'name': 'gpu-source', 'title': 'Copies', 'licences': ['MIT-0'], 'files': ['sources/gpu/*'],
+             'notices': ['licences/gpu/*'], 'source': [*self.sources, 'gpu-README.md']}]
+        self.p = policy, {**fx.TEXTS, 'MIT-0': 'licences/gpu/MIT-0.txt'}
+        self.sets = {**fx.SETS, 'sets': {**fx.SETS['sets'], 'gpu': {
+            'title': 'GPU', 'to': '/opt/gpu', 'files': ['gpu/lib.so'], 'notices': ['licences/gpu/MIT-0.txt']}}}
+        fx.write(self.tmp/'readmes', {'gpu-README.md': b'# Steps\n'})
+        self.web = {'other-offline.tar': box, **self.sources}
+
+    def fetched(self, name='fetched'):
+        asked = []
+
+        def open_url(url, timeout):
+            asked.append(url)
+            answer = io.BytesIO(self.web[url.rsplit('/', 1)[1]])
+            answer.status = 200
+            return answer
+        found = addon.fetch(self.tmp/name, self.tmp/('cache-' + name), self.addons, self.p[0]['sources'], open_url)
+        self.assertTrue(all(u.startswith('https://github.com/snowch-labs/other/releases/download/other-v1/') for u in asked))
+        return found
+
+    def make(self, fetched):
+        base = self.tmp/'linux-base-source.tar'
+        base.write_bytes(fx.BASE_SOURCE)
+        commit = subprocess.check_output(['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+        with mock.patch.object(addon.place, '__defaults__', (self.tmp/'readmes',)):
+            return make.make(fx.tree(self.tmp/'tree'), fx.build(self.tmp/'build'), base, fetched, fx.VERSION, commit,
+                             fx.sha(fx.STATE), len(fx.STATE), self.tmp/'out', fx.SITE, self.p, fx.sha(fx.RC4_INDEX),
+                             fx.supplement(self.tmp/'supp'), addons=self.sets, beside=self.addons)
+
+    def test_a_release_with_an_add_on(self):
+        self.make(self.fetched())
+        out = self.tmp/'out'
+        folder = out/'site'/'runtime-linux'/fx.VERSION
+        data = common.read_json(out/'release'/'inventory.json')
+        prefix = common.pages_prefix(fx.SITE, fx.VERSION)
+        kinds = {r['path'][len(prefix):]: r['kind'] for r in data['files'] if 'path' in r}
+        self.assertEqual((kinds['gpu/lib.so'], kinds['licences/gpu/MIT-0.txt']), ('runtime', 'licence'))
+        # Every source file is on the release, and a second copy beside the add-on.
+        for name, body in {**self.sources, 'gpu-README.md': b'# Steps\n'}.items():
+            self.assertEqual((out/'sources'/name).read_bytes(), body)
+            self.assertEqual((folder/'sources/gpu'/name).read_bytes(), body)
+        self.assertEqual([r['removed'] for r in data['files'] if 'removed' in r], ['sim-files-removed.txt'])
+        # The copies are in no set that a learner chooses: neither core nor the add-on needs them.
+        parts = common.read_json(folder/offline_files.MANIFEST)['sets']
+        self.assertEqual(parts['gpu'], {'title': 'GPU', 'files': ['gpu/lib.so'], 'notices': ['licences/gpu/MIT-0.txt'], 'to': '/opt/gpu'})
+        self.assertLessEqual({f for f in kinds if f.startswith('sources/')}, set(parts['other']['files']))
+        page = (folder/'index.html').read_text()
+        self.assertIn('<a href="sources/gpu/gpu-README.md">', page)
+        self.assertIn('Files taken out: <a href="' + common.download(fx.SITE, fx.VERSION, 'sim-files-removed.txt'), page)
+        # Rule 10.
+        rows = {r['url'].rsplit('/', 1)[1]: r for r in data['files'] if 'url' in r}
+        rows['sim-files-removed.tar.gz']['removed'] = 'nothing.txt'
+        with self.assertRaisesRegex(ValueError, 'Rule 10: no list'):
+            inv.check(data, s=fx.SITE)
+        rows['sim-files-removed.tar.gz']['removed'] = 'sim-files-removed.txt'
+        next(c for c in data['components'] if c['name'] == 'gpu')['licences'].append('LGPL-2.1-or-later')
+        with self.assertRaisesRegex(ValueError, 'Rule 10: a licence of gpu asks for the full source'):
+            inv.check(data, s=fx.SITE)
+
+    def test_only_the_pinned_files(self):
+        fetched = self.fetched()
+        for name in ('gpu/lib.so', 'licences/gpu/MIT-0.txt', 'sources/gpu/sim-files-removed.txt'):
+            kept = (fetched/name).read_bytes()
+            (fetched/name).write_bytes(b'other')
+            with self.assertRaisesRegex(ValueError, 'Differs from its pin'):
+                addon.place(fetched, self.tmp/'a', self.tmp/'b', self.addons, self.p[0]['sources'], self.tmp/'readmes')
+            shutil.rmtree(self.tmp/'a', ignore_errors=True)
+            shutil.rmtree(self.tmp/'b', ignore_errors=True)
+            (fetched/name).write_bytes(kept)
+        (fetched/'gpu/more').write_bytes(b'')
+        with self.assertRaisesRegex(ValueError, 'differ from addons.json'):
+            addon.place(fetched, self.tmp/'a', self.tmp/'b', self.addons, self.p[0]['sources'], self.tmp/'readmes')
+        # A right archive that holds another file than the one that was reviewed.
+        self.addons['gpu']['files']['gpu/lib.so'].update(sha256='0' * 64)
+        with self.assertRaisesRegex(ValueError, 'Differs from its pin'):
+            self.fetched('again')
+        self.addons['gpu']['files']['gpu/lib.so'].update({'from': 'linux/none.so'})
+        with self.assertRaisesRegex(ValueError, 'The archive lacks top/linux/none.so'):
+            self.fetched('third')
+        self.web['other-offline.tar'] = b'y' * len(self.web['other-offline.tar'])
+        with self.assertRaisesRegex(ValueError, 'Public bytes differ'):
+            self.fetched('fourth')
+
+    def test_an_archive_with_files_taken_out_holds_none_of_them(self):
+        cut, beside = self.tmp/'sim-files-removed.tar.gz', self.tmp/'list'
+        beside.write_bytes(self.listed)
+        self.assertEqual(addon.taken_out(cut, beside), 1)
+        beside.write_bytes(self.listed + b'    b.c\n')
+        with self.assertRaisesRegex(ValueError, 'is not the list inside'):
+            addon.taken_out(cut, beside)
+        beside.write_bytes(self.listed)
+        self.archive(cut.name, {'sim/FILES-REMOVED.txt': self.listed, 'sim/lib/secret.h': b'x'})
+        with self.assertRaisesRegex(ValueError, 'still holds lib/secret.h'):
+            addon.taken_out(cut, beside)
+
+    def test_a_source_archive_is_shortened(self):
+        whole = self.archive('z.tar.gz', {'z-1/a.c': b'code', 'z-1/configure': b'#!', 'z-1/contrib/other/x.pas': b'x', 'z-1/doc/y': b'y'})
+        self.web['z.tar.gz'] = whole
+        cut = {'from': 'z.tar.gz', 'size': len(whole), 'sha256': fx.sha(whole), 'list': 'z-list.txt', 'original': 'https://example.org/z',
+               'reason': 'Not used.'}
+        made = [self.tmp/'z-files-removed.tar', self.tmp/'z-list.txt']
+        addon.cut(self.tmp/'z.tar.gz', *made, cut['original'], cut['reason'])
+        with tarfile.open(made[0]) as tar:
+            self.assertEqual(tar.getnames(), ['z-1/FILES-REMOVED.txt', 'z-1/a.c', 'z-1/configure'])
+            self.assertEqual({(m.mtime, m.uid, m.uname) for m in tar}, {(0, 0, '')})
+        self.assertEqual(addon.taken_out(*made), 2)
+        self.assertIn('    contrib/other/x.pas\n    doc/y\n', made[1].read_text())
+        # The release gets the shortened one, against its pin, and never the whole one.
+        self.addons['gpu']['cut'] = {made[0].name: cut}
+        for path in made:
+            data = path.read_bytes()
+            self.p[0]['sources'][path.name] = {'title': 'z', 'carried': {'from': 'test', 'size': len(data), 'sha256': fx.sha(data)}}
+        names = [p.name for p in (self.fetched()/'sources/gpu').iterdir()]
+        self.assertEqual(sorted(names), sorted([*self.sources, *(p.name for p in made)]))
+        self.p[0]['sources']['z-list.txt']['carried']['sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'Differs from its pin'):
+            self.fetched('again')
+
+    def test_the_committed_pins(self):
+        addons, (p, texts) = addon.read(), inv.policy()
+        self.assertEqual(list(addons), ['gpu'])
+        spec, chosen = addons['gpu'], offline_files.read_sets()['sets']['gpu']
+        self.assertEqual(sorted(chosen['files'] + chosen['notices']), sorted(spec['files']))
+        # The library that the reviews read (course-and-lab-shared, docs/licensing/decisions.md).
+        self.assertEqual(spec['files']['gpu/libsimulated-gpu.so']['sha256'],
+                         '29553c95142142440a4ab4e861be008438e49c09ecb6d7d8827a20958fce9c1e')
+        for name in addon.names(spec):
+            self.assertIn('carried', p['sources'][name])
+        self.assertTrue((addon.READMES/spec['readme']).is_file())
+        rows = {c['name']: c for c in inv.components(p, texts, sorted({*real_names(), *sources.IN_TREE.values(), 'index.html'}))[0]}
+        library = [c for c in rows.values() if 'gpu/libsimulated-gpu.so' in c['files']]
+        self.assertEqual({c['name'] for c in library}, {'gpu-driver-layer', 'gpu-simulator', 'gpu-parsers', 'gpu-zlib', 'gpu-gcc', 'gpu-glibc'})
+        # GCC and glibc: their whole source is in the base source (decision 57).
+        for name in ('gpu-gcc', 'gpu-glibc'):
+            self.assertIn('linux-base-source.tar', rows[name]['source'])
+        self.assertIn('NVIDIA did not make, approve or support it', rows['gpu-programs']['statement'])
+        # Nothing of it is in the snapshot.
+        self.assertFalse([n for n in rows['snapshot']['includes'] if n.startswith('gpu')])
+
+
 class Release(Temp):
     """make.py end to end on fixtures, then the archive and the preview."""
 
@@ -434,9 +617,9 @@ class Release(Temp):
         base.write_bytes(fx.BASE_SOURCE)
         commit = subprocess.check_output(['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD'], text=True).strip()
         out = self.tmp/'out'
-        report = make.make(tree, fx.build(self.tmp/'build'), base, fx.VERSION, commit,
+        report = make.make(tree, fx.build(self.tmp/'build'), base, None, fx.VERSION, commit,
                            fx.sha(fx.STATE), len(fx.STATE), out, fx.SITE, self.policy(),
-                           fx.sha(fx.RC4_INDEX), fx.supplement(self.tmp/'supp'), addons=fx.SETS)
+                           fx.sha(fx.RC4_INDEX), fx.supplement(self.tmp/'supp'), addons=fx.SETS, beside={})
         return out, report
 
     def test_make_writes_every_release_file(self):
@@ -572,12 +755,12 @@ class Release(Temp):
 
     def test_the_committed_sets_cover_the_disk(self):
         p = offline_files.read_sets()
-        blocks = {n: offline_files.expand(spec['blocks']) for n, spec in p['sets'].items()}
+        blocks = {n: offline_files.expand(spec['blocks']) for n, spec in p['sets'].items() if 'blocks' in spec}
         self.assertEqual(set().union(*blocks.values()), set(range(p['blocks'])))
         for name, b in blocks.items():
             if name != 'core':
                 self.assertFalse(b & blocks['core'], name)
-        self.assertEqual(list(p['sets']), ['core', 'gdb', 'clang', 'gcc-extras', 'other'])
+        self.assertEqual(list(p['sets']), ['core', 'gdb', 'clang', 'gcc-extras', 'other', 'gpu'])
         self.assertEqual(offline_files.expand('0-2,5'), {0, 1, 2, 5})
         for bad in ('', '2-1', '01', '1,,2', 'a'):
             with self.assertRaises(ValueError):
@@ -608,7 +791,7 @@ class Release(Temp):
         base = self.tmp/'base.tar.gz'
         base.write_bytes(fx.BASE_SOURCE)
         with self.assertRaisesRegex(ValueError, 'Changed file'):
-            make.make(tree, self.tmp, base, fx.VERSION, fx.COMMIT, fx.sha(fx.STATE), len(fx.STATE),
+            make.make(tree, self.tmp, base, None, fx.VERSION, fx.COMMIT, fx.sha(fx.STATE), len(fx.STATE),
                       self.tmp/'out', fx.SITE, self.policy(), fx.sha(fx.RC4_INDEX))
 
     def test_archive_check_finds_changes(self):

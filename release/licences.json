@@ -1,11 +1,13 @@
 {
-  "about": "Each licence identifier a component names, mapped to its text in the version folder. tools/release/inventory.py fails on an identifier missing here or a text missing from the tree. Texts are the ones the RC.4 tree already ships, so their earlier review still applies. Where no standalone text exists, the identifier maps to the package notice that holds it.",
+  "about": "Each licence identifier a component names, mapped to its text in the version folder. tools/release/inventory.py fails on an identifier missing here or a text missing from the tree. Texts are the ones the RC.4 tree already ships, so their earlier review still applies, and those that came with the supplement and the add-on. Where no standalone text exists, the identifier maps to the package notice that holds it.",
   "texts": {
     "0BSD": "notices/toybox",
     "Apache-2.0": "licences/common-licenses/Apache-2.0",
     "BSD-2-Clause": "licences/emulator/rust/licenses/BSD-2-Clause.txt",
     "BSD-3-Clause": "licences/common-licenses/BSD",
     "BSD-4-Clause": "licences/c-dev/notices/libsasl2-2",
+    "BSL-1.0": "licences/gpu/gcc-and-glibc.txt",
+    "Bison-exception-2.2": "licences/gpu/bison.txt",
     "GCC-exception-3.1": "notices/supplement/GCC-exception-3.1.txt",
     "GPL-2.0-only": "licences/common-licenses/GPL-2",
     "GPL-2.0-or-later": "licences/common-licenses/GPL-2",
@@ -15,7 +17,9 @@
     "LGPL-3.0-or-later": "licences/common-licenses/LGPL-3",
     "LLVM-exception": "licences/emulator/rust/licenses/LLVM-exception.txt",
     "MIT": "LICENSE",
+    "MIT-0": "licences/gpu/MIT-0.txt",
     "Python-2.0": "licences/c-dev/notices/libpython3.11",
-    "Sleepycat": "licences/c-dev/notices/libdb5.3"
+    "Sleepycat": "licences/c-dev/notices/libdb5.3",
+    "Zlib": "licences/gpu/zlib.txt"
   }
 }
