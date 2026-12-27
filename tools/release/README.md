@@ -186,21 +186,22 @@ an issue of its own, "Record a suspension".
 
 ## The reviewed capture
 
-For v0.2.0-rc.3 the licensing review passed run 51187421575 of the
-capture workflow, on `main` at commit `2b00b49`, on 2026-12-22. The owner
+For v0.2.0-rc.4 the licensing review passed run 52115486926 of the
+capture workflow, on `main` at commit `1ec8d9c`, on 2026-12-27. The owner
 approves it with the release pull request, which pins it in
 `release/manifest.json`:
 
 ```json
-"expect": {"snapshot": {"run": 51187421575, "size": 26041389,
-  "sha256": "2d17bc570f70d60aa3da55c9d870633176b5c5924a3c501b42ca0555ca5391c8"}}
+"expect": {"snapshot": {"run": 52115486926, "size": 26060723,
+  "sha256": "5691aed3aa96eb3c809b6013f9ea41523833baaac31597e4428304217e9d3044"}}
 ```
 
-Its `snapshot` artifact expires on 2027-03-21 at 22:39 UTC, so the
-release must start before 2027-03-21 at 16:39 UTC. After that, or after
+Its `snapshot` artifact expires on 2027-03-26 at 13:34 UTC, so the
+release must start before 2027-03-26 at 07:00 UTC. After that, or after
 any change under the capture paths, capture again and review the new
 snapshot.
 
+v0.2.0-rc.3 used run 51187421575, on `main` at commit `2b00b49`.
 v0.2.0-rc.2 used run 50853992674, on `main` at commit `e925e38`.
 v0.2.0-rc.1 used run 50736230891, on `main` at commit `bcbc813`.
 
