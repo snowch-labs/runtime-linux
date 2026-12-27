@@ -368,21 +368,29 @@ def still_right(p, live, down=()):
             'Do not run this again. See that the takedown of ' + ', '.join(back) + ' ends green. It keeps down what '
             'this run was to take down too.')
     # An add-on switched off since the plan was made. One that was off then, and that this deploy switches on again, may.
-    for v, names in offs(live).items():
-        new = set(names) - set(p.get('was_off', {}).get(v, ()))
-        planned = p['status']['versions'].get(v, {}).get('off', ())
-        require(v not in p['served'] or new <= set(planned), f'Add-ons of {v} were switched off since this deploy was '
-                f'planned: {", ".join(sorted(new - set(planned)))}. Nothing was deployed. Start a new run.')
+    was = p.get('was_off', {})
+    keeps_off(p, {v: set(names) - set(was.get(v, ())) for v, names in offs(live).items()})
+
+
+def keeps_off(p, off):
+    """Refuse a plan that would serve one of these add-ons: {version: [set, ...]}."""
+    for v, names in off.items():
+        more = set(names) - set(p['status']['versions'].get(v, {}).get('off', ())) if v in p['served'] else ()
+        require(not more, f'Add-ons of {v} were switched off since this deploy was planned: {", ".join(sorted(more))}. '
+                'Nothing was deployed. Start a new run.')
 
 
 def main_state(read):
-    """What the head of main says should be hosted: hosted.json without suspended.json."""
+    """What the head of main says: (versions to be hosted, off).
+
+    The first is hosted.json without suspended.json, the second off.json."""
     def file(name):
         row = read(f'contents/release/{name}?ref=main')
         require(row['type'] == 'file' and row['encoding'] == 'base64', 'Unexpected answer for ' + name)
         return base64.b64decode(row['content'])
     state = pipeline.release_state
-    return set(state.hosted(file('hosted.json'))) - set(state.suspended(file('suspended.json')))
+    hosted = state.hosted(file('hosted.json'))
+    return set(hosted) - set(state.suspended(file('suspended.json'))), state.off(file('off.json'), hosted)
 
 
 def takedown_fits(p, wanted, live, out):
@@ -390,7 +398,7 @@ def takedown_fits(p, wanted, live, out):
 
     A deploy replaces the whole site. If a pull request suspended or hosted another version
     meanwhile, or another deploy ended, this one would undo that.
-    wanted: from main_state(). live: the live status.json now. out: what is taken down.
+    wanted: the versions of main_state(). live: the live status.json now. out: what is taken down.
     """
     main = (set(p['wanted']) ^ wanted) - out
     site = (set(p['served']) | set(p['removed'])) ^ hosted_now(live) if live else set()
@@ -499,7 +507,10 @@ def look(env, read, p, live=live_status):
     still_right(p, seen, down)
     if env['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
         named = {v for v, s in p['status']['versions'].items() if s['state'] == 'suspended' and not s['recorded']}
-        takedown_fits(p, main_state(read), seen, named | unrecorded(seen) | down)
+        wanted, off = main_state(read)
+        takedown_fits(p, wanted, seen, named | unrecorded(seen) | down)
+        # The live site can be old, or that deploy still to come. A deploy that is no takedown has main's own off.json.
+        keeps_off(p, off)
 
 
 def site(env, read, out, p, live=live_status):
@@ -559,15 +570,25 @@ def check(want, window=WINDOW, wait=ROUND_WAIT, clock=time.monotonic, sleep=time
         sleep(wait * (3 if 429 in last.values() else 1))
 
 
+def switched_wrong(off, row):
+    """How the live site differs from off.json for one version, in words. row: its row in the live status.json."""
+    main, site = set(off), set(row.get('off', ()))
+    return ([f'{n}: off.json switches it off, and the site still serves it' for n in sorted(main - site)]
+            + [f'{n}: the site leaves it out, and off.json does not switch it off' for n in sorted(site - main)])
+
+
 def weekly(read, out, live=None, look=check):
     """Every source file of every published version, and every Pages row of every hosted version.
 
     live is the parsed live status.json. A version counts as hosted only when
     hosted.json lists it, suspended.json does not, and the live site serves
     it. Writes out/verdict.json: per version, definite and transient failures,
-    and whether the site shows a suspension that is not recorded (None: the site did not say).
+    whether the site shows a suspension that is not recorded, and how its add-ons differ from
+    release/off.json (None for both: the site did not say). Such a difference is no failure of the
+    version, so it takes nothing down.
     """
     hosted, suspended, _, _ = read_state()
+    off = pipeline.release_state.off((pipeline.ROOT/'release'/'off.json').read_bytes(), hosted)
     live_versions = (live or {}).get('versions', {})
     verdict = {}
     for v in sorted(published(read), key=order):
@@ -606,7 +627,9 @@ def weekly(read, out, live=None, look=check):
                         # Wrong bytes, 404 and 410 are definite (contract section 6).
                         kind = 'definite' if status in (200, 404, 410) else 'transient'
                         failures[kind].append(f'{url}: status {status}')
-        verdict[v] = dict(hosted=serving, unrecorded=None if live is None else v in unrecorded(live), **failures)
+        verdict[v] = dict(hosted=serving, unrecorded=None if live is None else v in unrecorded(live),
+                          switched=None if live is None else
+                          switched_wrong(off.get(v, ()), live_versions[v]) if serving else [], **failures)
     Path(out).mkdir(parents=True, exist_ok=True)
     (Path(out)/'verdict.json').write_bytes(common.dumps(verdict))
     return verdict

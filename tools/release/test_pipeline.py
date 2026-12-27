@@ -501,7 +501,7 @@ class Hub:
         self.commit = self.head = commit
         self.releases, self.tags, self.proven, self.changes = {}, {}, set(), []
         self.passed, self.repository, self.fail = 'success', pipeline.REPO, {}
-        self.takedowns, self.main = [], {'hosted': [fx.VERSION], 'suspended': []}
+        self.takedowns, self.main = [], {'hosted': [fx.VERSION], 'suspended': [], 'off': {}}
 
     def api(self, path, method='GET', fields=None):
         if method != 'GET':
@@ -762,24 +762,27 @@ class Publish(Temp):
         live = {'versions': {fx.VERSION: {'state': 'hosted'}}}
         looks = []
 
-        def weekly(live, wrong=None):
+        def weekly(live, wrong=None, off=None):
             def look(want):
                 looks.append(want)
                 return wrong or {}
-            with mock.patch.object(hosting, 'read_state', lambda: ([fx.VERSION], [], {}, {})):
+            with mock.patch.object(hosting, 'read_state', lambda: ([fx.VERSION], [], {}, {})), \
+                    mock.patch.object(pipeline.release_state, 'off', lambda raw, hosted: off or {}):
                 return hosting.weekly(self.hub.api, self.tmp/'verdict', live, look)[fx.VERSION]
-        self.assertEqual(weekly(live), dict(hosted=True, unrecorded=False, definite=[], transient=[]))
+        self.assertEqual(weekly(live), dict(hosted=True, unrecorded=False, switched=[], definite=[], transient=[]))
         self.assertTrue(all(u.startswith('https://snowch-labs.github.io/runtime-linux/') for u in looks[0]))
+        self.assertEqual(len(weekly(live, off={fx.VERSION: ['gpu']})['switched']), 1)
         for status in (200, 404, 410):                  # 200: other bytes
             self.assertIn(f'u: status {status}', weekly(live, {'u': status})['definite'])
         self.assertIn('u: status 503', weekly(live, {'u': 503})['transient'])
         down = {'versions': {fx.VERSION: {'state': 'suspended', 'recorded': False}}}
         looks.clear()
-        self.assertEqual(weekly(down), dict(hosted=False, unrecorded=True, definite=[], transient=[]))
+        self.assertEqual(weekly(down), dict(hosted=False, unrecorded=True, switched=[], definite=[], transient=[]))
         self.assertEqual(looks, [], 'a version that is down is not looked for on the site')
         down['versions'][fx.VERSION]['recorded'] = True
         self.assertIs(weekly(down)['unrecorded'], False)
         self.assertIsNone(weekly(None)['unrecorded'], 'the site did not say')
+        self.assertIsNone(weekly(None)['switched'], 'the site did not say')
         self.hub.fail = {'download': {'supplement-source.tar': 404}}
         self.assertTrue(weekly(down)['definite'])
         self.hub.fail = {}
@@ -818,10 +821,20 @@ class Publish(Temp):
         site(up, event='workflow_dispatch')             # main may move while a takedown runs
         # But not when a pull request changed meanwhile what else is to be served.
         for change in ({'suspended': [fx.VERSION]}, {'hosted': [fx.VERSION, 'v0.2.0-rc.2']}, {'hosted': []}):
-            self.hub.main = {'hosted': [fx.VERSION], 'suspended': [], **change}
+            self.hub.main = {'hosted': [fx.VERSION], 'suspended': [], 'off': {}, **change}
             with self.assertRaisesRegex(ValueError, 'main changed since this takedown was planned: v0.2.0-rc.[12]. '):
                 site(up, event='workflow_dispatch')
-        self.hub.main = {'hosted': [fx.VERSION], 'suspended': []}
+        # Nor when main switched an add-on off meanwhile. The live site can still be old. It shows no trace of it here.
+        self.hub.main = {'hosted': [fx.VERSION], 'suspended': [], 'off': {fx.VERSION: ['gpu']}}
+        with self.assertRaisesRegex(ValueError, 'v0.2.0-rc.1 were switched off since this deploy was planned: gpu. '):
+            site(up, event='workflow_dispatch')
+        # A plan that leaves it out goes on. So does one that takes the whole version down.
+        off = json.loads(json.dumps(p['status']))
+        off['versions'][fx.VERSION]['off'] = ['gpu']
+        site(up, event='workflow_dispatch', status=off, takedown=True)
+        state = Root(self.tmp/'state', None, hosted=[fx.VERSION]).root
+        site(up, event='workflow_dispatch', **hosting.plan(self.hub.api, [fx.VERSION], up, state))
+        self.hub.main = {'hosted': [fx.VERSION], 'suspended': [], 'off': {}}
         # Its own version is out, also when GitHub's list does not show this run yet.
         state = Root(self.tmp/'state', None, hosted=[fx.VERSION]).root
         site(up, event='workflow_dispatch', **hosting.plan(self.hub.api, [fx.VERSION], up, state))
@@ -1006,6 +1019,13 @@ class Decide(unittest.TestCase):
         again = plan(switched['status'])
         hosting.still_right(again, switched['status'])
         self.assertEqual((again['removal_only'], 'off' in again['status']['versions'][self.V1]), (False, False))
+
+    def test_the_site_and_off_json_are_compared(self):
+        self.assertEqual(hosting.switched_wrong(['gpu'], {'off': ['gpu']}), [])
+        self.assertEqual(hosting.switched_wrong((), {}), [])
+        self.assertEqual(hosting.switched_wrong(['gpu'], {}), ['gpu: off.json switches it off, and the site still serves it'])
+        self.assertEqual(hosting.switched_wrong(['a'], {'off': ['a', 'gpu']}),
+                         ['gpu: the site leaves it out, and off.json does not switch it off'])
 
     def test_a_takedown_only_takes_down(self):
         # main swapped V1 for V3, and no deploy has served that yet. A course still pins V1.
@@ -1330,6 +1350,28 @@ class Watch(unittest.TestCase):
         read = (lambda p: [record])
         self.assertEqual(watch.open_issues(read), [])
         self.assertEqual(watch.open_issues(read, watch.RECORD), [record])
+
+    def test_an_add_on_that_is_switched_otherwise_has_its_own_issue(self):
+        line = 'gpu: off.json switches it off, and the site still serves it'
+        wrong = {v: {**r, 'switched': [line] if r['hosted'] else []} for v, r in self.verdict().items()}
+        right = {v: {**r, 'switched': []} for v, r in wrong.items()}
+        issue = {'number': 8, 'title': watch.SWITCH, 'body': 'x'}
+
+        def writes(verdict, *issues):
+            calls = []
+            watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: list(issues), write=lambda *a: calls.append(a))
+            return calls
+        # It opens one issue, and asks for no takedown.
+        calls = writes(wrong)
+        self.assertEqual([(c[0], c[2]['title']) for c in calls], [('issues', watch.SWITCH)])
+        self.assertIn('- v0.2.0-rc.1, ' + line, calls[0][2]['body'])
+        self.assertIn('Run the Release workflow run of the newest commit on main again', calls[0][2]['body'])
+        self.assertEqual(writes(wrong, issue), [], 'it waits, without a comment each time')
+        self.assertEqual(writes({v: {**r, 'switched': None} for v, r in wrong.items()}, issue), [], 'the site did not say')
+        self.assertEqual([c[:2] for c in writes(right, issue)], [('issues/8', 'PATCH'), ('issues/8/comments', 'POST')])
+        # A takedown for another reason goes first.
+        both = {**wrong, 'v0.2.0-rc.1': {**wrong['v0.2.0-rc.1'], 'definite': ['wrong bytes']}}
+        self.assertEqual([c[0] for c in writes(both)], ['actions/workflows/pages.yml/dispatches', 'issues', 'issues'])
 
     def verdict(self, **rows):
         base = {'v0.2.0-rc.1': dict(hosted=True, unrecorded=False, definite=[], transient=[]),
