@@ -109,10 +109,16 @@ jobs:
         run: |
           node tools/capture/carry.cjs "$RUNNER_TEMP/base/site/$VERSION" "$RUNNER_TEMP/snapshot" \
             "$RUNNER_TEMP/sealed" "$SHA256"
+      # Built and published by another repository of the project. Each file is checked against release/addons.json.
+      - name: Download the add-ons of files and their source, without credentials
+        run: |
+          set -euo pipefail
+          python3 -B tools/release/addon.py "$RUNNER_TEMP/addons" "$RUNNER_TEMP/addon-cache"
+          rm -rf -- "$RUNNER_TEMP/addon-cache"
       - name: Make the release files
         run: |
           python3 -B tools/release/make.py "$RUNNER_TEMP/sealed/runtime-linux/$VERSION" "$RUNNER_TEMP/supplement" \
-            "$RUNNER_TEMP/base/release/linux-base-source.tar" "$VERSION" "$GITHUB_SHA" \
+            "$RUNNER_TEMP/base/release/linux-base-source.tar" "$RUNNER_TEMP/addons" "$VERSION" "$GITHUB_SHA" \
             "$SHA256" "$SIZE" "$RUNNER_TEMP/out"
       - name: Check and record the release files
         id: record

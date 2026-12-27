@@ -7,6 +7,8 @@ Inputs, each checked, failing closed:
 - BUILD: the folder tools/supplement/build.sh wrote;
 - BASE: the base source, linux-base-source.tar from tools/base/assemble.py,
   which must match its pin in components.json;
+- ADDONS: the add-ons of files beside the runtime, as tools/release/addon.py
+  downloaded them, which must match release/addons.json;
 - VERSION and COMMIT, the release commit;
 - SNAPSHOT: the reviewed SHA-256 and size of prepared.gz. The tree's
   snapshot, and the binding in profile-data.mjs, must have exactly these.
@@ -15,19 +17,21 @@ Inputs, each checked, failing closed:
 Output, a new folder:
 - site/<folder><version>/: the version folder as Pages serves it, with the
   notices page in place of the RC.4 index.html, the supplement's notices
-  and licence texts, the offline files from offline/ (sw.js, frame.html,
+  and licence texts, the add-ons with their notices and a second copy of
+  their source files, the offline files from offline/ (sw.js, frame.html,
   frame.mjs), SHA256SUMS written again, and offline-manifest.json written
   last (see offline_files.py);
 - sources/: every source file, as release assets;
 - release/: inventory.json, SHA256SUMS and the offline archive.
 
-Usage: make.py TREE BUILD BASE VERSION COMMIT SNAPSHOT_SHA256 SNAPSHOT_SIZE OUTPUT
+Usage: make.py TREE BUILD BASE ADDONS VERSION COMMIT SNAPSHOT_SHA256 SNAPSHOT_SIZE OUTPUT
 """
 import json
 from pathlib import Path
 import shutil
 import sys
 
+import addon
 import archive
 import common
 from common import require
@@ -67,9 +71,9 @@ def snapshot(tree, s, v, pin, size):
     return descriptor
 
 
-def make(tree, build, base_source, v, commit, pin, size, output, s=None, p=None, rc4_index=RC4_INDEX,
-         supplement=None, offline=None, addons=None):
-    """s, p, rc4_index, supplement, offline and addons replace the real settings in tests with small fixtures."""
+def make(tree, build, base_source, fetched, v, commit, pin, size, output, s=None, p=None, rc4_index=RC4_INDEX,
+         supplement=None, offline=None, addons=None, beside=None):
+    """s, p, rc4_index, supplement, offline, addons (sets.json) and beside (addons.json) replace the real settings in tests with small fixtures."""
     offline = offline or {}
     s = s or common.site()
     p = p or inv.policy()
@@ -96,6 +100,7 @@ def make(tree, build, base_source, v, commit, pin, size, output, s=None, p=None,
     shutil.copyfile(base_source, out_sources/Path(base_source).name)
     sources.supplement(build, out_sources, supplement)
     sources.repository(commit, out_sources)
+    added |= addon.place(fetched, folder, out_sources, addon.read() if beside is None else beside, policy['sources'])
     built = {x.name: (x.stat().st_size, common.sha256_file(x)) for x in sorted(out_sources.iterdir())}
     added |= offline_files.add(folder, s, v, built, policy['sources'], archive.name(s, v), **offline)
     names = sorted(common.tree_files(folder) + ['index.html', offline_files.MANIFEST], key=common.by_parts)
@@ -123,6 +128,6 @@ def make(tree, build, base_source, v, commit, pin, size, output, s=None, p=None,
 
 if __name__ == '__main__':
     a = sys.argv[1:]
-    if len(a) != 8:
+    if len(a) != 9:
         sys.exit(__doc__)
-    print(json.dumps(make(a[0], a[1], a[2], a[3], a[4], a[5], int(a[6]), a[7]), indent=1))
+    print(json.dumps(make(a[0], a[1], a[2], a[3], a[4], a[5], a[6], int(a[7]), a[8]), indent=1))

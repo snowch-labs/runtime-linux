@@ -371,9 +371,9 @@ def made(tmp):
     base = tmp/'linux-base-source.tar'
     base.write_bytes(fx.BASE_SOURCE)
     commit = subprocess.check_output(['git', '-C', str(common.ROOT), 'rev-parse', 'HEAD'], text=True).strip()
-    make.make(fx.tree(tmp/'tree'), fx.build(tmp/'build'), base, fx.VERSION, commit, fx.sha(fx.STATE), len(fx.STATE),
+    make.make(fx.tree(tmp/'tree'), fx.build(tmp/'build'), base, None, fx.VERSION, commit, fx.sha(fx.STATE), len(fx.STATE),
               tmp/'out', pipeline.SITE, inv.policy(*fx.policy(tmp/'policy')), fx.sha(fx.RC4_INDEX),
-              fx.supplement(tmp/'supp'), addons=fx.SETS)
+              fx.supplement(tmp/'supp'), addons=fx.SETS, beside={})
     return tmp/'out', commit
 
 

@@ -35,7 +35,7 @@ SITE_ADDRESS = re.compile(r'https://[a-z0-9.-]+/(?:[A-Za-z0-9._-]+/)*')
 
 ADDON = re.compile(r'[a-z][a-z0-9-]{0,31}')
 # Folders of the version folder that hold Linux itself or its notices.
-NOT_ADDONS = ('base', 'c-dev', 'packs', 'licences', 'notices', 'common-licenses')
+NOT_ADDONS = ('base', 'c-dev', 'packs', 'licences', 'notices', 'common-licenses', 'sources')
 
 
 def require(condition, message):

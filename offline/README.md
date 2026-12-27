@@ -179,7 +179,13 @@ A set can hold files of the version folder instead of blocks of the disk. In
 - `to` is the folder in Linux, `/opt/` and the set's name.
 
 The disk and the snapshot do not hold these files, so another version of them
-needs no new disk. The frame's `add` command puts them into Linux. No version has such a set yet.
+needs no new disk. The frame's `add` command puts them into Linux.
+
+The one such set is `gpu`, a simulated GPU for C++ programs. `runtime-gpu` builds and publishes its files.
+`release/addons.json` names them, and `tools/release/README.md` says how they get into a release. The folder
+`sources/gpu/` of the version holds the add-on's own source files, so that they are served beside it. They stay when the
+set is switched off, and they are in the set `other`: neither core nor `gpu` needs them. To build a changed program
+without a network a learner needs core, `clang` and `gpu`, and nothing of `other`.
 
 `release/off.json` switches a set of files off for a hosted version, as
 `{"off": {"v0.2.0-rc.4": ["gpu"]}}`. The next deploy then leaves out the files in
@@ -198,7 +204,8 @@ the release page still holds the files. For a rights problem or missing source, 
 withdraw its offline archive, as the [incident
 procedure](https://github.com/snowch-labs/course-and-lab-shared/blob/main/docs/licence-compliance-and-remediation.md#respond-to-a-report-or-failed-check) says.
 
-`offline/addon-check.cjs` tries such a set in a browser before any release carries one.
+`offline/addon-check.cjs` tries the set in a browser, on a `make.py` output: every test program of the add-on, a saved
+copy without a network, an add-on that was not saved, and one that is switched off. No phone was tried.
 
 ## The save
 
@@ -365,6 +372,7 @@ general message for a code it does not know.
 node --test 'offline/*.test.mjs'
 CHROMIUM=$(command -v google-chrome) node offline/check.cjs OUT/site VERSION
 CHROMIUM=$(command -v google-chrome) node offline/late.cjs OUT/site VERSION
+CHROMIUM=$(command -v google-chrome) node offline/addon-check.cjs OUT/site VERSION
 ```
 
 `late.cjs` holds back a disk file during the first GCC build: for good, for

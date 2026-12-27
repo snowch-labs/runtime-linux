@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import sys
 
+import addon
 import common
 from common import require
 
@@ -32,6 +33,9 @@ KINDS = ('runtime', 'notice', 'licence', 'source')
 COMPONENT_KEYS = {'name', 'title', 'licences', 'files', 'notices', 'source'}
 COMPONENT_EXTRA = {'statement', 'optional', 'requires_base', 'includes'}
 NAME = re.compile('[a-z][a-z0-9-]*')
+# Licences that ask for the full source. A component under one of them may not name an archive with
+# files taken out (rule 10).
+FULL_SOURCE = re.compile('(?:GPL|LGPL|AGPL|MPL)-')
 IDENTIFIER = re.compile('[A-Za-z0-9][A-Za-z0-9.+-]*')
 
 
@@ -73,13 +77,14 @@ def policy(components=POLICY, licences=LICENCES):
     require(isinstance(sources, dict) and sources, 'Unexpected sources')
     for name, spec in sources.items():
         require(common.ASSET.fullmatch(name), 'Unexpected source name ' + name)
-        require(isinstance(spec, dict) and 'title' in spec and set(spec) <= {'title', 'carried', 'requires'},
+        require(isinstance(spec, dict) and 'title' in spec and set(spec) <= {'title', 'carried', 'requires', 'removed'},
                 'Unexpected source ' + name)
         if 'carried' in spec:
             c = spec['carried']
             require(isinstance(c, dict) and set(c) == {'from', 'size', 'sha256'} and type(c['size']) is int
                     and c['size'] > 0 and common.DIGEST.fullmatch(c['sha256']), 'Unexpected carried pin ' + name)
         require(spec.get('requires', name) in sources, 'Unknown required source for ' + name)
+        require(spec.get('removed', name) in sources, name + ' names no list of the files taken out')
     names = []
     for c in p['components']:
         require(isinstance(c, dict) and COMPONENT_KEYS <= set(c) <= COMPONENT_KEYS | COMPONENT_EXTRA,
@@ -173,7 +178,11 @@ def build(tree, sources, v, commit, s=None, p=None):
         if 'carried' in spec:
             require((size, pin) == (spec['carried']['size'], spec['carried']['sha256']),
                     f'{name} differs from the carried pin')
-        files.append(dict(url=common.download(s, v, name), size=size, sha256=pin, kind='source'))
+        row = dict(url=common.download(s, v, name), size=size, sha256=pin, kind='source')
+        if 'removed' in spec:
+            addon.taken_out(path, sources/spec['removed'])
+            row['removed'] = spec['removed']
+        files.append(row)
     urls = {name: common.download(s, v, name) for name in p['sources']}
     used = sorted({i for c in rows for i in c['licences']})
     missing = [i for i in used if i not in texts]
@@ -210,7 +219,8 @@ def check(inventory, sums=None, tree=None, sources=None, s=None):
                 and row['size'] >= 0 and isinstance(row.get('sha256'), str)
                 and common.DIGEST.fullmatch(row['sha256']), 'Unexpected file row')
         if row['kind'] == 'source':
-            require(set(row) == {'url', 'size', 'sha256', 'kind'} and isinstance(row['url'], str), 'Unexpected source row')
+            require({'url', 'size', 'sha256', 'kind'} <= set(row) <= {'url', 'size', 'sha256', 'kind', 'removed'}
+                    and isinstance(row['url'], str), 'Unexpected source row')
             name = row['url'].rsplit('/', 1)[-1]
             require(row['url'] == common.download(s, v, name), 'Rule 2: unexpected source URL ' + row['url'])
             require(row['url'] not in sources_by_url, 'Rule 2: repeated source file ' + name)
@@ -228,6 +238,11 @@ def check(inventory, sums=None, tree=None, sources=None, s=None):
     names = [line.split('  ', 1)[1] for line in lines]
     require(len(names) == len(set(names)), 'A source file name equals a Pages path')
     require(sources_by_url, 'No source files')
+    shortened = {u for u, r in sources_by_url.items() if 'removed' in r}
+    for url in shortened:
+        listing = sources_by_url[url]['removed']
+        require(isinstance(listing, str) and common.ASSET.fullmatch(listing) and common.download(s, v, listing) != url
+                and common.download(s, v, listing) in sources_by_url, 'Rule 10: no list of the files taken out of ' + url)
     licence_rows = {p for p, r in pages.items() if r['kind'] == 'licence'}
     require(isinstance(inv['licences'], dict), 'Unexpected licences')
     for ident, path in inv['licences'].items():
@@ -253,6 +268,8 @@ def check(inventory, sums=None, tree=None, sources=None, s=None):
                 f"Rule 5: {c['name']} lists a notice that is not a notice row")
         require(all(u in sources_by_url for u in c['source']), f"Rule 5: {c['name']} names a source that is not a row")
         require(all(i in inv['licences'] for i in c['licences']), f"Rule 6: {c['name']} names a licence with no text")
+        require(not shortened & set(c['source']) or not any(FULL_SOURCE.match(i) for i in c['licences']),
+                f"Rule 10: a licence of {c['name']} asks for the full source, and an archive has files taken out")
         covered.update(c['files'])
     for c in inv['components']:
         require(all(o in seen for o in c.get('includes', [])), 'Unknown included component')

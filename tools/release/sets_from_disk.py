@@ -187,8 +187,9 @@ def main(folder, work):
     data = {
         'about': 'Offline sets of the c-dev disk, by block. Made by tools/release/sets_from_disk.py from the '
                  'disk that c-dev.json pins. core is saved first. Each add-on lists every block it needs '
-                 'outside core. tools/release/offline_files.py adds the packs to other, because a restore '
-                 'never reads them, and every other file of the version folder to core.',
+                 'outside core. tools/release/offline_files.py adds to other the packs, because a restore never '
+                 'reads them, and the copies of an add-on\'s source files, and every other file of the '
+                 'version folder to core.',
         'disk': 'c-dev',
         'profile': {'path': 'c-dev.json', 'sha256': hashlib.sha256((folder/'c-dev.json').read_bytes()).hexdigest()},
         'blocks': count,

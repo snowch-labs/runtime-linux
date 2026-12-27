@@ -1,5 +1,5 @@
 {
- "about": "Offline sets of the c-dev disk, by block. Made by tools/release/sets_from_disk.py from the disk that c-dev.json pins. core is saved first. Each add-on lists every block it needs outside core. tools/release/offline_files.py adds the packs to other, because a restore never reads them, and every other file of the version folder to core.",
+ "about": "Offline sets of the c-dev disk, by block. Made by tools/release/sets_from_disk.py from the disk that c-dev.json pins. core is saved first. Each add-on lists every block it needs outside core. tools/release/offline_files.py adds to other the packs, because a restore never reads them, and the copies of an add-on's source files, and every other file of the version folder to core.",
  "disk": "c-dev",
  "profile": {
   "path": "c-dev.json",
@@ -26,6 +26,28 @@
   "other": {
    "title": "Everything else on the disk, such as C++ headers and documentation",
    "blocks": "48,115,117-121,615-616,621-622,743-744"
+  },
+  "gpu": {
+   "title": "Simulated GPU for C++ programs",
+   "files": [
+    "gpu/libsimulated-gpu.so",
+    "gpu/gpgpusim.config",
+    "gpu/gpucc",
+    "gpu/gpu.h",
+    "gpu/gpu-direct.o"
+   ],
+   "notices": [
+    "licences/gpu/GPL-3.0.txt",
+    "licences/gpu/LGPL-2.1.txt",
+    "licences/gpu/MIT-0.txt",
+    "licences/gpu/MIT.txt",
+    "licences/gpu/bison.txt",
+    "licences/gpu/flex.txt",
+    "licences/gpu/gcc-and-glibc.txt",
+    "licences/gpu/gpgpu-sim.txt",
+    "licences/gpu/zlib.txt"
+   ],
+   "to": "/opt/gpu"
   }
  }
 }

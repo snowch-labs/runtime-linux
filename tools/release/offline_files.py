@@ -48,6 +48,7 @@ SETS = common.ROOT/'release'/'sets.json'
 SET_NAME = re.compile('[a-z][a-z0-9-]{0,31}')
 RANGES = re.compile(r'(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?(?:,(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?)*')
 PACKS = 'packs/'
+COPIES = 'sources/'
 DATA = 'profile-data.mjs'
 
 
@@ -159,7 +160,8 @@ def sets(folder, policy):
     """The manifest's sets: {name: {title}} for core, {name: {title, files}} for the others.
 
     The packs go with other, as only a normal boot reads them. A normal boot without them reads
-    the same blocks one by one, so each must be in core or on the base disk."""
+    the same blocks one by one, so each must be in core or on the base disk. So do the served copies
+    of an add-on's source files: a save of core or of the add-on does not need them."""
     folder = Path(folder)
     profile = folder/policy['profile']['path']
     require(profile.is_file() and common.sha256_file(profile) == policy['profile']['sha256'],
@@ -185,7 +187,7 @@ def sets(folder, policy):
             continue
         files = [f"{policy['disk']}/{i}.bin" for i in sorted(blocks[n])]
         if n == 'other':
-            files += [f for f in common.tree_files(folder) if f.startswith(PACKS)]
+            files += [f for f in common.tree_files(folder) if f.startswith((PACKS, COPIES))]
         require(all((folder/f).is_file() for f in files), 'A file of set ' + n + ' is missing')
         out[n]['files'] = files
     return out
