@@ -131,8 +131,11 @@ async function check(name, browser, root, folder, version) {
       assert.equal((await call('start')).ok, true);
       assert.equal((await call('run', BUILD)).result?.out, 'built\n');
       // Every file that the start and the build asked for, and the frame's own.
-      const used = [...new Set(state.log)].map((url) => url.slice(('/' + folder + version + '/').length))
-        .filter((n) => /^(frame|prepared|console|loader|packs\/|(base|c-dev)\/)/.test(n));
+      // The browser keeps the worker's own script itself.
+      const own = '/' + folder + version + '/';
+      const used = [...new Set(state.log)].filter((url) => url.startsWith(own)).map((url) => url.slice(own.length))
+        .filter((n) => n !== 'sw.js');
+      assert.ok(used.includes('c-dev.json') && used.includes('prepared.gz'));
       await page.waitForFunction(([b, all]) => Promise.all(all.map((n) => caches.match(b + n)))
         .then((kept) => kept.every(Boolean)), [base, used], {timeout: 150000, polling: 1000});
       state.online = false;

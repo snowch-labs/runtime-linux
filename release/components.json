@@ -269,10 +269,19 @@
       "name": "gpu-source",
       "title": "Add-on, simulated GPU: a second copy of its own source files, served beside it",
       "statement": "The same bytes as the source files of these names on the release page. The source of GCC and glibc is only on the release page, in linux-base-source.tar.",
-      "licences": ["MIT", "MIT-0", "BSD-3-Clause", "BSD-2-Clause", "Zlib", "Bison-exception-2.2"],
-      "files": ["sources/gpu/*"],
+      "licences": ["MIT", "MIT-0", "BSD-3-Clause", "BSD-2-Clause", "Bison-exception-2.2"],
+      "files": ["sources/gpu/gpgpu-sim-c3eeb6d-files-removed.tar.gz", "sources/gpu/gpgpu-sim-files-removed.txt", "sources/gpu/runtime-gpu-source.tar.gz", "sources/gpu/linked-objects.txt", "sources/gpu/simulated-gpu-README.md"],
       "notices": ["licences/gpu/*"],
-      "source": ["gpgpu-sim-c3eeb6d-files-removed.tar.gz", "gpgpu-sim-files-removed.txt", "zlib-1.3.1.tar.gz", "runtime-gpu-source.tar.gz", "linked-objects.txt", "simulated-gpu-README.md"]
+      "source": ["gpgpu-sim-c3eeb6d-files-removed.tar.gz", "gpgpu-sim-files-removed.txt", "runtime-gpu-source.tar.gz", "linked-objects.txt", "simulated-gpu-README.md"]
+    },
+    {
+      "name": "gpu-source-zlib",
+      "title": "Add-on, simulated GPU: a second copy of the source of zlib 1.3.1, served beside it",
+      "statement": "The publisher's whole archive, unchanged. Its folder contrib has parts of others that are not in the library: contrib/dotzlib is under BSL-1.0, with the text in the archive, and contrib/ada under GPL-2.0-or-later with a permission to link, which its files state.",
+      "licences": ["Zlib", "BSL-1.0", "GPL-2.0-or-later"],
+      "files": ["sources/gpu/zlib-1.3.1.tar.gz"],
+      "notices": ["licences/gpu/zlib.txt", "licences/gpu/gcc-and-glibc.txt", "licences/common-licenses/GPL-2"],
+      "source": ["zlib-1.3.1.tar.gz"]
     }
   ]
 }
