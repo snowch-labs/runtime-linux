@@ -231,6 +231,7 @@ def check(folder, inventory, s, addons=None):
             and data['version'] == v, 'Unexpected ' + MANIFEST)
     require(data['sets'] == sets(folder, addons or read_sets()), MANIFEST + ' does not hold the sets of sets.json')
     listed = {r['path']: (r['size'], r['sha256'], r['kind']) for r in data['files']}
+    papers(data['sets'], {path: row[2] for path, row in listed.items()})
     require(len(listed) == len(data['files']), 'Repeated row in ' + MANIFEST)
     pages = {r['path'][len(prefix):]: r for r in inventory['files'] if 'path' in r}
     require(MANIFEST in pages, 'The inventory has no row for ' + MANIFEST)

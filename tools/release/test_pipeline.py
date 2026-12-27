@@ -470,6 +470,9 @@ class Built(Temp):
         self.assertEqual(want[base + 'prepared.gz'], (rows['prepared.gz']['size'], rows['prepared.gz']['sha256']))
         with self.assertRaisesRegex(ValueError, 'no add-on gup'):
             hosting.extract_pages(tar, data, self.tmp/'typo', ('gup',))
+        # An urgent takedown does not stop for it.
+        hosting.extract_pages(tar, data, self.tmp/'urgent', ('gup', 'c-dev'), strict=False)
+        self.assertFalse((self.tmp/'urgent'/prefix/'c-dev').exists())
         # A set of disk blocks is not such an add-on.
         q = {**p, 'removal_only': True}
         with self.assertRaisesRegex(ValueError, 'only a set of files'):
@@ -973,6 +976,33 @@ class Decide(unittest.TestCase):
             hosting.takedown_fits(p, {self.V1, self.V2}, live(self.V1, self.V2, self.V3), out)
         with self.assertRaisesRegex(ValueError, 'The site changed since this takedown was planned: v0.2.0-rc.2. '):
             hosting.takedown_fits(p, {self.V1, self.V2}, live(self.V1), out)
+
+    def test_a_takedown_never_brings_an_add_on_back(self):
+        rows = [{'tag_name': 'runtime-linux-' + v, 'draft': False,
+                 'assets': [{'name': 'inventory.json', 'digest': 'sha256:' + n * 64}]} for v, n in ((self.V1, '1'), (self.V2, '2'))]
+
+        def plan(live, down=(), off=None):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Root(tmp, None, hosted=(self.V1, self.V2)).root
+                (root/'release'/'off.json').write_text(json.dumps({'off': off or {}}))
+                return hosting.plan(Api(releases=rows), down, live, root, fetch=lambda url: (404, None))
+        on = plan(None)['status']
+        switched = plan(on, off={self.V1: ['gpu']})
+        self.assertEqual((switched['removal_only'], switched['takedown']), (True, False))
+        for live, off, want in ((switched['status'], None, ['gpu']),       # the live site says it
+                                (on, {self.V1: ['gpu']}, ['gpu']),         # main says it, and its deploy is still to come
+                                (None, {self.V1: ['gpu']}, ['gpu']),       # the live site says nothing
+                                (switched['status'], {self.V1: ['x']}, ['gpu', 'x'])):
+            p = plan(live, [self.V2], off)
+            self.assertEqual((p['takedown'], p['status']['versions'][self.V1]['off']), (True, want))
+        # Planned first, switched off by another deploy meanwhile: neither a takedown nor a deploy goes on.
+        for p in (plan(on, [self.V2]), plan(on)):
+            with self.assertRaisesRegex(ValueError, 'v0.2.0-rc.1 were switched off since this deploy was planned: gpu'):
+                hosting.still_right(p, switched['status'])
+        # Switching it on again is a deploy of its own, with every source file checked.
+        again = plan(switched['status'])
+        hosting.still_right(again, switched['status'])
+        self.assertEqual((again['removal_only'], 'off' in again['status']['versions'][self.V1]), (False, False))
 
     def test_a_takedown_only_takes_down(self):
         # main swapped V1 for V3, and no deploy has served that yet. A course still pins V1.

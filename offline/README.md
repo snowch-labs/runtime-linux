@@ -185,9 +185,11 @@ needs no new disk. The frame's `add` command puts them into Linux. No version ha
 `{"off": {"v0.2.0-rc.4": ["gpu"]}}`. The next deploy then leaves out the files in
 `gpu/`, and the row of the version in `status.json` says `off: ["gpu"]`. Notices, source, Linux
 and the other sets stay. `add` and `save` answer with the code `set-off`. A copy
-that a learner saved before goes on without a network. An urgent takedown keeps a set off that was off.
+that a learner saved before goes on without a network. An urgent takedown keeps off what the live site
+leaves out and what `off.json` on `main` names. A deploy planned before a set was switched off stops.
 A deploy that only switches sets off counts as a removal, so a source file that is missing does not
-stop it. A name that is no such set of that version stops the deploy.
+stop it. A name that is no such set of that version stops the deploy,
+but not an urgent takedown.
 
 The switch is for a fault in an add-on. It does not end its distribution: the version's offline archive on
 the release page still holds the files. For a rights problem or missing source, suspend the version and
