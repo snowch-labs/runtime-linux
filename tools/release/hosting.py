@@ -159,7 +159,7 @@ def hosted_now(live):
     return {v for v, s in ((live or {}).get('versions') or {}).items() if s.get('state') == 'hosted'}
 
 
-def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reasons=None):
+def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reasons=None, off=None):
     """Return (served, status). versions: published version -> inventory SHA-256.
 
     Every row that is not hosted carries a reason, from release/reasons.json
@@ -187,6 +187,8 @@ def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reason
                    'reason': SUSPENDED if v in suspended else EMERGENCY}
         elif v in hosted:
             row = {'state': 'hosted', 'inventory_sha256': versions[v]}
+            if (off or {}).get(v):
+                row['off'] = list(off[v])
         else:
             row = {'state': 'retired', 'superseded': recorded is None, 'reason': RETIRED}
             if recorded is None and waiting(v, hosted, live):
@@ -198,6 +200,22 @@ def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reason
         status[v] = row
     served = [v for v in hosted if status[v]['state'] == 'hosted']
     return served, {'runtime': SITE['runtime'], 'versions': status}
+
+
+def left_out(row, v, off):
+    """Whether an add-on that is switched off (release/off.json) holds this Pages row. Notices stay."""
+    return row['kind'] == 'runtime' and any(row['path'].startswith(common.pages_prefix(SITE, v) + n + '/') for n in off)
+
+
+def offs(live):
+    """The add-ons that the live site leaves out: {version: [set, ...]}."""
+    return {v: list(row['off']) for v, row in ((live or {}).get('versions') or {}).items() if row.get('off')}
+
+
+def only_less(now, then):
+    """Whether a deploy changes nothing of a version, or only switches add-ons off."""
+    plain = [{k: x for k, x in (row or {}).items() if k != 'off'} for row in (now, then)]
+    return now is not None and plain[0] == plain[1] and set(now.get('off', ())) <= set(then.get('off', ()))
 
 
 def index_page(status):
@@ -296,6 +314,12 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
     for that.
     """
     hosted, suspended, withdrawn, reasons = read_state(root)
+    off = pipeline.release_state.off((root/'release'/'off.json').read_bytes(), hosted)
+    if suspend:
+        # A takedown only takes down. An add-on that the live site leaves out stays out, and so does one that a
+        # pull request switched off since, or that the site did not tell. build() then lets a wrong name pass.
+        for v, names in offs(live).items():
+            off = {**off, v: sorted({*names, *off.get(v, [])})}
     for v in suspend:
         common.version(v, SITE['runtime'])
         # A pull request can retire a version, and its deploy then stop. The site still serves it.
@@ -309,7 +333,7 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
     before = hosted_now(live)
     out = set(suspend) | (set(down) & (set(hosted) | before))
     serve = sorted(before - set(withdrawn), key=order) if suspend and live else hosted
-    served, status = decide(serve, suspended, withdrawn, versions, live, out, reasons)
+    served, status = decide(serve, suspended, withdrawn, versions, live, out, reasons, off)
     if suspend:
         # Cleared by a pull request, and its deploy is still to come: suspended until then.
         for v, row in ((live or {}).get('versions') or {}).items():
@@ -319,10 +343,10 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
     if not suspend:
         consumers = pipeline.release_state.consumers((root/'release'/'consumers.json').read_bytes())
         check_retiring(retiring, consumers, fetch, sleep)
-    same = {v for v in served if (live or {}).get('versions', {}).get(v) == status['versions'][v]}
+    same = {v for v in served if only_less((live or {}).get('versions', {}).get(v), status['versions'][v])}
     removal_only = bool(suspend) or (set(served) <= before and set(served) == same)
     return dict(served=served, removed=sorted(before - set(served)), status=status, removal_only=removal_only,
-                changed=status != live, wanted=sorted(set(hosted) - set(suspended), key=order))
+                takedown=bool(suspend), was_off=offs(live), changed=status != live, wanted=sorted(set(hosted) - set(suspended), key=order))
 
 
 def current(env, read):
@@ -343,6 +367,12 @@ def still_right(p, live, down=()):
     require(not back, 'Taken down since this deploy was planned: ' + ', '.join(back) + '. Nothing was deployed. '
             'Do not run this again. See that the takedown of ' + ', '.join(back) + ' ends green. It keeps down what '
             'this run was to take down too.')
+    # An add-on switched off since the plan was made. One that was off then, and that this deploy switches on again, may.
+    for v, names in offs(live).items():
+        new = set(names) - set(p.get('was_off', {}).get(v, ()))
+        planned = p['status']['versions'].get(v, {}).get('off', ())
+        require(v not in p['served'] or new <= set(planned), f'Add-ons of {v} were switched off since this deploy was '
+                f'planned: {", ".join(sorted(new - set(planned)))}. Nothing was deployed. Start a new run.')
 
 
 def main_state(read):
@@ -387,11 +417,16 @@ def fetched_inventory(read, v, tmp):
     return data, c
 
 
-def extract_pages(tar, data, dest):
-    """Write every Pages row of the inventory from the offline archive into dest, checked."""
+def extract_pages(tar, data, dest, off=(), strict=True):
+    """Write every Pages row of the inventory from the offline archive into dest, checked.
+
+    off: the add-ons to leave out. strict: stop at one that the version does not have."""
     prefix = common.pages_prefix(SITE, data['version'])
     top = common.tag(SITE, data['version']) + '/'
-    rows = {r['path']: r for r in data['files'] if 'path' in r}
+    rows = {r['path']: r for r in data['files'] if 'path' in r and not left_out(r, data['version'], off)}
+    for n in off if strict else ():
+        require(any(left_out(r, data['version'], (n,)) for r in data['files'] if 'path' in r),
+                f'{data["version"]} has no add-on {n} to switch off')
     written = set()
     with tarfile.open(tar, 'r:') as t:
         for item in t:
@@ -437,8 +472,13 @@ def build(read, out, p, local=None):
                     # Section 4, "Going live", step 3: every source file of every hosted version first.
                     sources = {r['url'].rsplit('/', 1)[1] for r in data['files'] if 'url' in r}
                     pipeline.verdict(pipeline.anonymous(v, c, only=sources))
-            _, size = extract_pages(tar, data, out)
+            _, size = extract_pages(tar, data, out, p['status']['versions'][v].get('off', ()),
+                                    strict=not p.get('takedown'))
             total += size
+            names = p['status']['versions'][v].get('off', ())
+            if names and not p.get('takedown'):
+                parts = common.read_json(out/common.pages_prefix(SITE, v)/'offline-manifest.json')['sets']
+                require(all('to' in parts.get(n, {}) for n in names), f'{v}: only a set of files beside the runtime can be off')
     require(total < common.SITE_LIMIT, 'The site exceeds the Pages limit')
     (out/SITE['folder']).mkdir(parents=True, exist_ok=True)
     (out/SITE['folder']/STATUS).write_bytes(common.dumps(p['status']))
@@ -476,7 +516,8 @@ def expectations(p, inventories):
     for v in p['served']:
         for r in inventories[v]['files']:
             if 'path' in r:
-                want[base + r['path']] = (r['size'], r['sha256'])
+                out = left_out(r, v, p['status']['versions'][v].get('off', ()))
+                want[base + r['path']] = None if out else (r['size'], r['sha256'])
     status = common.dumps(p['status'])
     want[base + SITE['folder'] + STATUS] = (len(status), hashlib.sha256(status).hexdigest())
     page = index_page(p['status']).encode()
@@ -559,7 +600,8 @@ def weekly(read, out, live=None, look=check):
                     # A version that was just deployed can need up to 15 minutes. So check() looks again
                     # until then before anything counts as wrong. When all is right it looks once.
                     wrong = look({SITE['origin'] + r['path']: (r['size'], r['sha256'])
-                                   for r in data['files'] if 'path' in r})
+                                   for r in data['files'] if 'path' in r
+                                   and not left_out(r, v, live_versions[v].get('off', ()))})
                     for url, status in wrong.items():
                         # Wrong bytes, 404 and 410 are definite (contract section 6).
                         kind = 'definite' if status in (200, 404, 410) else 'transient'

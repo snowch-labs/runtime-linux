@@ -125,7 +125,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   const commands = frame.commands(e);
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-linux', version: VERSION, base: BASE, saved: 'none',
     kept: {files: 0, bytes: 0}, keep: true, tinycc: frame.tinycc, sets: {}, storage: 'ok',
-    features: ['console', 'interrupt', 'network']});
+    features: ['console', 'interrupt', 'network', 'add']});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);
@@ -771,6 +771,77 @@ test('a save can hold core alone, then add an add-on set', async () => {
   assert.equal(frame.crashed(TypeError('x'), ['c-dev/0.bin'], false, where).detail.set, undefined);
 });
 
+const GPU = {...FILES, 'gpu/lib.so': 'the library', 'gpu/gpucc': 'a script', 'licences/gpu/zlib.txt': 'zlib'};
+const GPU_SETS = {core: {title: 'Core'}, gpu: {title: 'Simulated GPU', to: '/opt/gpu', files: ['gpu/lib.so', 'gpu/gpucc'],
+  notices: ['licences/gpu/zlib.txt']}, gdb: {title: 'GDB', files: ['loader.mjs']}};
+// Linux with a folder that the page writes to.
+function withFolder(over = {}) {
+  const put = [], t = env({...over, site: site({files: GPU, sets: GPU_SETS, ...over.site})});
+  const start = t.env.importRuntime;
+  t.env.importRuntime = async () => ({launch: async (...args) => {
+    const launched = await (await start()).launch(...args);
+    launched.vm.create_file = async (name, data) => { put.push([name, new TextDecoder().decode(data)]); };
+    return launched;
+  }});
+  return Object.assign(t, {put});
+}
+
+test('an add-on of files goes into Linux once, checked, with its notices', async () => {
+  const t = withFolder(), commands = frame.commands(t.env);
+  await assert.rejects(commands.add({set: 'gpu'}), {code: 'not-started'});
+  await commands.start();
+  for (const set of ['nope', 'gdb', undefined]) await assert.rejects(commands.add({set}), {code: 'bad-request'});
+  const [first, second] = await Promise.all([commands.add({set: 'gpu'}), commands.add({set: 'gpu'})]);
+  assert.deepEqual(first, {set: 'gpu', folder: '/opt/gpu', files: 3, bytes: 23});
+  assert.equal(second, first);
+  assert.deepEqual(t.put, [['addon-gpu-0', 'zlib'], ['addon-gpu-1', 'the library'], ['addon-gpu-2', 'a script']]);
+  assert.equal(t.ran.length, 1);
+  assert.match(t.ran[0][0], /^ulimit -f unlimited && mkdir -p \/opt\/gpu && .*cp addon-gpu-1 \/opt\/gpu\/lib\.so .*rm -f addon-gpu-\*$/);
+  // A new start of Linux has none of it.
+  await commands.stop();
+  await commands.start();
+  await commands.add({set: 'gpu'});
+  assert.equal(t.put.length, 6);
+});
+test('an add-on whose file is wrong or does not come puts nothing into Linux, and can be asked for again', async () => {
+  const answers = {'gpu/gpucc': [404]}, t = withFolder({site: {answers}}), commands = frame.commands(t.env);
+  await commands.start();
+  await assert.rejects(commands.add({set: 'gpu'}), (e) => e.code === 'offline-missing' && e.detail.set === 'gpu' && /Simulated GPU/.test(e.message));
+  assert.deepEqual([t.put.length, t.ran.length], [0, 0]);
+  assert.equal((await commands.add({set: 'gpu'})).files, 3);
+  const bad = withFolder();
+  const fetcher = bad.env.fetcher;
+  bad.env.fetcher = async (url, init) => url.endsWith('lib.so') ? new Response('another library') : fetcher(url, init);
+  const other = frame.commands(bad.env);
+  await other.start();
+  await assert.rejects(other.add({set: 'gpu'}), (e) => e.code === 'offline-missing' && /Checksum/.test(e.detail.cause));
+  assert.equal(bad.put.length, 0);
+});
+test('a version withdrawn for a rights reason gives no add-on to a Linux that already runs', async () => {
+  const status = {versions: {[VERSION]: {state: 'hosted'}}}, t = withFolder({site: {status}}), commands = frame.commands(t.env);
+  await commands.start();
+  status.versions[VERSION] = {state: 'suspended', withdrawn: true, notice: 'Withdrawn for a rights reason.'};
+  await assert.rejects(commands.add({set: 'gpu'}), {code: 'withdrawn', message: 'Withdrawn for a rights reason.'});
+  assert.equal(t.put.length, 0);
+});
+test('a saved add-on goes into Linux without a network', async () => {
+  const t = withFolder(), commands = frame.commands(t.env);
+  await commands.save({sets: ['gpu']});
+  t.env.fetcher = async () => { throw TypeError('network'); };
+  const offline = frame.commands(t.env);
+  await offline.start();
+  assert.equal((await offline.add({set: 'gpu'})).files, 3);
+});
+test('an add-on that the site switched off is not added or saved, and all else is', async () => {
+  const t = withFolder({site: {status: {versions: {[VERSION]: {state: 'hosted', off: ['gpu']}}}}}), commands = frame.commands(t.env);
+  await commands.start();
+  await assert.rejects(commands.add({set: 'gpu'}), (e) => e.code === 'set-off' && /Linux and everything else still work/.test(e.message));
+  await assert.rejects(commands.save({sets: ['gpu']}), {code: 'set-off'});
+  const all = await commands.save({});
+  assert.deepEqual([all.complete, all.sets], [true, ['gdb']]);
+  assert.equal((await commands.hello()).saved, 'complete');
+});
+
 test('the manifest\'s sets are checked', () => {
   const good = manifestOf(FILES);
   const ok = {...good, sets: {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['loader.mjs']}}};
@@ -778,7 +849,9 @@ test('the manifest\'s sets are checked', () => {
   // The release writes keys sorted, so core need not come first.
   assert.ok(frame.readManifest(bytes({...good, sets: {a: {title: 'A', files: []}, core: {title: 'Core'}}}), VERSION));
   for (const sets of [{gdb: {title: 'GDB', files: []}}, {core: {title: 'Core', files: []}},
-    {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['nope']}}, {core: {title: 'Core'}, Bad: {title: 'x', files: []}}])
+    {core: {title: 'Core'}, gdb: {title: 'GDB', files: ['nope']}}, {core: {title: 'Core'}, Bad: {title: 'x', files: []}},
+    ...[{to: '/etc'}, {to: '/opt/a b'}, {notices: []}, {notices: undefined}, {notices: ['nope']}, {notices: ['loader.mjs']}, {notices: ['prepared.gz']}, {files: ['licences/MIT'], notices: ['index.html']}].map((change) =>
+      ({core: {title: 'Core'}, x: {title: 'X', to: '/opt/x', files: ['loader.mjs'], notices: ['licences/MIT'], ...change}}))])
     assert.throws(() => frame.readManifest(bytes({...good, sets}), VERSION), /Unexpected offline manifest sets/);
 });
 

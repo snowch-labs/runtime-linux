@@ -113,6 +113,7 @@ class Root:
         (release/'suspended.json').write_text(json.dumps({'suspended': list(suspended)}))
         (release/'rights.json').write_text(json.dumps({'withdrawn': withdrawn or {}}))
         (release/'reasons.json').write_text(json.dumps({'reasons': {}}))
+        (release/'off.json').write_text(json.dumps({'off': {}}))
         (release/'consumers.json').write_text(json.dumps({'consumers': CONSUMERS}))
 
 
@@ -450,6 +451,34 @@ class Built(Temp):
                   pipeline.SITE)
         self.assertEqual(json.loads((root/'status.json').read_text()), p['status'])
         self.assertIn('v0.2.0-rc.1/index.html', (root/'index.html').read_text())
+
+    def test_an_add_on_that_is_off_is_left_out_and_its_notices_stay(self):
+        data = common.read_json(self.build/'release'/'inventory.json')
+        prefix = common.pages_prefix(pipeline.SITE, fx.VERSION)
+        rows = {r['path'][len(prefix):]: r for r in data['files'] if 'path' in r}
+        # The disk's folder stands for an add-on's here.
+        tar = self.build/'release'/archive.name(pipeline.SITE, fx.VERSION)
+        hosting.extract_pages(tar, data, self.tmp/'off', ('c-dev',))
+        folder = self.tmp/'off'/prefix
+        self.assertFalse((folder/'c-dev').exists())
+        self.assertTrue((folder/'c-dev.json').is_file() and (folder/'prepared.gz').is_file())
+        p = dict(served=[fx.VERSION], removed=[], status={'runtime': 'runtime-linux', 'versions': {
+            fx.VERSION: {'state': 'hosted', 'off': ['c-dev']}}})
+        want = hosting.expectations(p, {fx.VERSION: data})
+        base = common.base(pipeline.SITE, fx.VERSION)
+        self.assertIsNone(want[base + 'c-dev/0.bin'])
+        self.assertEqual(want[base + 'prepared.gz'], (rows['prepared.gz']['size'], rows['prepared.gz']['sha256']))
+        with self.assertRaisesRegex(ValueError, 'no add-on gup'):
+            hosting.extract_pages(tar, data, self.tmp/'typo', ('gup',))
+        # An urgent takedown does not stop for it.
+        hosting.extract_pages(tar, data, self.tmp/'urgent', ('gup', 'c-dev'), strict=False)
+        self.assertFalse((self.tmp/'urgent'/prefix/'c-dev').exists())
+        # A set of disk blocks is not such an add-on.
+        q = {**p, 'removal_only': True}
+        with self.assertRaisesRegex(ValueError, 'only a set of files'):
+            hosting.build(None, self.tmp/'disk', q, local={fx.VERSION: self.build})
+        notice = {'path': prefix + 'c-dev/NOTICE', 'kind': 'notice'}
+        self.assertFalse(hosting.left_out(notice, fx.VERSION, ('c-dev',)))
 
     def test_extract_pages_checks_every_row(self):
         data = common.read_json(self.build/'release'/'inventory.json')
@@ -845,6 +874,29 @@ class Definite(unittest.TestCase):
 class Decide(unittest.TestCase):
     V1, V2, V3 = 'v0.2.0-rc.1', 'v0.2.0-rc.2', 'v0.2.0'
 
+    def test_the_status_names_the_add_ons_that_are_off(self):
+        rows = hosting.decide([self.V1, self.V2], [], {}, {self.V1: '1' * 64, self.V2: '2' * 64},
+                              off={self.V2: ['gpu']})[1]['versions']
+        self.assertEqual(rows[self.V2], {'state': 'hosted', 'inventory_sha256': '2' * 64, 'off': ['gpu']})
+        self.assertNotIn('off', rows[self.V1])
+
+    def test_switching_off_only_takes_away(self):
+        row = {'state': 'hosted', 'inventory_sha256': '1' * 64}
+        for now, then, less in [(row, row, True), (row, {**row, 'off': ['gpu']}, True), ({**row, 'off': ['gpu']}, row, False),
+                                ({**row, 'off': ['a']}, {**row, 'off': ['b']}, False), (None, row, False),
+                                (row, {**row, 'inventory_sha256': '2' * 64, 'off': ['gpu']}, False)]:
+            self.assertEqual(hosting.only_less(now, then), less, (now, then))
+
+    def test_the_notices_of_a_set_are_all_its_texts_and_notice_rows(self):
+        import offline_files
+        spec = {'title': 'GPU', 'to': '/opt/gpu', 'files': ['gpu/lib.so'], 'notices': ['licences/gpu/a']}
+        kinds = {'gpu/lib.so': 'runtime', 'licences/gpu/a': 'notice', 'x': 'runtime'}
+        offline_files.papers({'core': {'title': 'Core'}, 'gpu': spec}, kinds)
+        for wrong in ({**kinds, 'licences/gpu/a': 'runtime'}, {**kinds, 'licences/gpu/b': 'notice'},
+                      {**kinds, 'gpu/more': 'runtime'}, {**kinds, 'gpu/lib.so': 'notice'}):
+            with self.assertRaises(ValueError):
+                offline_files.papers({'gpu': spec}, wrong)
+
     def test_states(self):
         versions = {self.V1: '1' * 64, self.V2: '2' * 64, self.V3: '3' * 64}
         served, status = hosting.decide([self.V2, self.V3], [self.V3], {self.V3: 'Withdrawn for a rights reason.'},
@@ -924,6 +976,33 @@ class Decide(unittest.TestCase):
             hosting.takedown_fits(p, {self.V1, self.V2}, live(self.V1, self.V2, self.V3), out)
         with self.assertRaisesRegex(ValueError, 'The site changed since this takedown was planned: v0.2.0-rc.2. '):
             hosting.takedown_fits(p, {self.V1, self.V2}, live(self.V1), out)
+
+    def test_a_takedown_never_brings_an_add_on_back(self):
+        rows = [{'tag_name': 'runtime-linux-' + v, 'draft': False,
+                 'assets': [{'name': 'inventory.json', 'digest': 'sha256:' + n * 64}]} for v, n in ((self.V1, '1'), (self.V2, '2'))]
+
+        def plan(live, down=(), off=None):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Root(tmp, None, hosted=(self.V1, self.V2)).root
+                (root/'release'/'off.json').write_text(json.dumps({'off': off or {}}))
+                return hosting.plan(Api(releases=rows), down, live, root, fetch=lambda url: (404, None))
+        on = plan(None)['status']
+        switched = plan(on, off={self.V1: ['gpu']})
+        self.assertEqual((switched['removal_only'], switched['takedown']), (True, False))
+        for live, off, want in ((switched['status'], None, ['gpu']),       # the live site says it
+                                (on, {self.V1: ['gpu']}, ['gpu']),         # main says it, and its deploy is still to come
+                                (None, {self.V1: ['gpu']}, ['gpu']),       # the live site says nothing
+                                (switched['status'], {self.V1: ['x']}, ['gpu', 'x'])):
+            p = plan(live, [self.V2], off)
+            self.assertEqual((p['takedown'], p['status']['versions'][self.V1]['off']), (True, want))
+        # Planned first, switched off by another deploy meanwhile: neither a takedown nor a deploy goes on.
+        for p in (plan(on, [self.V2]), plan(on)):
+            with self.assertRaisesRegex(ValueError, 'v0.2.0-rc.1 were switched off since this deploy was planned: gpu'):
+                hosting.still_right(p, switched['status'])
+        # Switching it on again is a deploy of its own, with every source file checked.
+        again = plan(switched['status'])
+        hosting.still_right(again, switched['status'])
+        self.assertEqual((again['removal_only'], 'off' in again['status']['versions'][self.V1]), (False, False))
 
     def test_a_takedown_only_takes_down(self):
         # main swapped V1 for V3, and no deploy has served that yet. A course still pins V1.

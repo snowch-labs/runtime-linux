@@ -130,8 +130,18 @@ def read_sets(path=SETS):
     require(names[:1] == ['core'] and 'other' in names and all(SET_NAME.fullmatch(n) for n in names),
             'sets.json must start with core and have other')
     for n, spec in p['sets'].items():
-        require(isinstance(spec, dict) and set(spec) == {'title', 'blocks'} and isinstance(spec['title'], str)
-                and spec['title'], 'Unexpected set ' + n)
+        files = isinstance(spec, dict) and 'files' in spec
+        require(isinstance(spec, dict) and set(spec) == ({'title', 'to', 'files', 'notices'} if files else {'title', 'blocks'})
+                and isinstance(spec['title'], str) and spec['title'], 'Unexpected set ' + n)
+        if files:
+            # Files beside the runtime, for a folder in Linux. They stand in a folder with the set's name, so
+            # that release/off.json can switch the set off in a deploy.
+            require(n not in ('core', 'other') and spec['to'] == '/opt/' + n, 'Unexpected folder of set ' + n)
+            for key in ('files', 'notices'):
+                rows_ = spec[key]
+                require(isinstance(rows_, list) and rows_ and all(isinstance(f, str) for f in rows_)
+                        and len(set(rows_)) == len(rows_), f'Unexpected {key} of set {n}')
+            require(all(f.startswith(n + '/') and f.count('/') == 1 for f in spec['files']), f'Files of set {n} must be in {n}/')
     return p
 
 
@@ -156,7 +166,7 @@ def sets(folder, policy):
             'The disk differs from the one release/sets.json was made from')
     parts = json.loads(profile.read_bytes())[policy['disk']]['parts']
     require(len(parts) == policy['blocks'], 'sets.json has the wrong block count')
-    blocks = {n: expand(spec['blocks']) for n, spec in policy['sets'].items()}
+    blocks = {n: expand(spec['blocks']) for n, spec in policy['sets'].items() if 'blocks' in spec}
     every = set(range(len(parts)))
     require(all(b <= every for b in blocks.values()), 'sets.json names a block the disk lacks')
     require(set().union(*blocks.values()) == every, 'A block is in no set')
@@ -167,6 +177,10 @@ def sets(folder, policy):
     out = {}
     for n, spec in policy['sets'].items():
         out[n] = {'title': spec['title']}
+        if 'files' in spec:
+            require(all((folder/f).is_file() for f in spec['files'] + spec['notices']), 'A file of set ' + n + ' is missing')
+            out[n].update(files=list(spec['files']), notices=list(spec['notices']), to=spec['to'])
+            continue
         if n == 'core':
             continue
         files = [f"{policy['disk']}/{i}.bin" for i in sorted(blocks[n])]
@@ -177,6 +191,20 @@ def sets(folder, policy):
     return out
 
 
+def papers(parts, kinds):
+    """A set of files beside the runtime names every text in licences/<set>/, and each is a notice or licence
+    row. So core holds them, a save stores them first, and they go into Linux with the files."""
+    for n, spec in parts.items():
+        if 'to' not in spec:
+            continue
+        texts = {f for f in kinds if f.startswith(f'licences/{n}/')}
+        require(set(spec['notices']) == texts, f'The notices of set {n} are not the files of licences/{n}/')
+        require(all(kinds[f] in ('notice', 'licence') for f in texts), f'A notice of set {n} is not a notice row')
+        files = {f for f in kinds if f.startswith(n + '/')}
+        require(set(spec['files']) == files and all(kinds[f] == 'runtime' for f in files),
+                f'The files of set {n} are not the runtime files of {n}/')
+
+
 def manifest(folder, s, v, kinds, addons=None):
     """Write offline-manifest.json over the final folder. Return its SHA-256.
 
@@ -184,8 +212,9 @@ def manifest(folder, s, v, kinds, addons=None):
     release/ when None."""
     folder = Path(folder)
     require(not (folder/MANIFEST).exists(), MANIFEST + ' exists')
-    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder, kinds),
-                             sets=sets(folder, addons or read_sets())))
+    parts = sets(folder, addons or read_sets())
+    papers(parts, kinds)
+    data = common.dumps(dict(runtime=s['runtime'], version=v, files=rows(folder, kinds), sets=parts))
     (folder/MANIFEST).write_bytes(data)
     return hashlib.sha256(data).hexdigest()
 
@@ -202,6 +231,7 @@ def check(folder, inventory, s, addons=None):
             and data['version'] == v, 'Unexpected ' + MANIFEST)
     require(data['sets'] == sets(folder, addons or read_sets()), MANIFEST + ' does not hold the sets of sets.json')
     listed = {r['path']: (r['size'], r['sha256'], r['kind']) for r in data['files']}
+    papers(data['sets'], {path: row[2] for path, row in listed.items()})
     require(len(listed) == len(data['files']), 'Repeated row in ' + MANIFEST)
     pages = {r['path'][len(prefix):]: r for r in inventory['files'] if 'path' in r}
     require(MANIFEST in pages, 'The inventory has no row for ' + MANIFEST)
