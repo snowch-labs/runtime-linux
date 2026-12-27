@@ -89,7 +89,7 @@ def real_names():
     """The files of a real sealed tree, and of the add-ons."""
     names = (HERE/'testdata'/'tree-names.txt').read_text().split()
     for name, spec in addon.read().items():
-        names += [*spec['files'], *(f'sources/{name}/{n}' for n in [*spec['sources'], spec['readme']])]
+        names += [*spec['files'], *(f'sources/{name}/{n}' for n in [*addon.names(spec), spec['readme']])]
     return names
 
 
@@ -460,7 +460,7 @@ class Addon(Temp):
                      'archive': {'name': 'other-offline.tar', **pin(box)}},
             'files': {'gpu/lib.so': {'from': 'linux/lib.so', **pin(b'library')},
                       'licences/gpu/MIT-0.txt': {'from': 'licences/linux/MIT-0.txt', **pin(b'no notice')}},
-            'sources': list(self.sources), 'readme': 'gpu-README.md'}}
+            'sources': list(self.sources), 'cut': {}, 'readme': 'gpu-README.md'}}
         policy = copy.deepcopy(fx.POLICY)
         policy['sources'].update({n: {'title': n, 'carried': {'from': 'test', **pin(d)}} for n, d in self.sources.items()})
         policy['sources']['sim-files-removed.tar.gz']['removed'] = 'sim-files-removed.txt'
@@ -563,6 +563,29 @@ class Addon(Temp):
         with self.assertRaisesRegex(ValueError, 'still holds lib/secret.h'):
             addon.taken_out(cut, beside)
 
+    def test_a_source_archive_is_shortened(self):
+        whole = self.archive('z.tar.gz', {'z-1/a.c': b'code', 'z-1/configure': b'#!', 'z-1/contrib/other/x.pas': b'x', 'z-1/doc/y': b'y'})
+        self.web['z.tar.gz'] = whole
+        cut = {'from': 'z.tar.gz', 'size': len(whole), 'sha256': fx.sha(whole), 'list': 'z-list.txt', 'original': 'https://example.org/z',
+               'reason': 'Not used.'}
+        made = [self.tmp/'z-files-removed.tar', self.tmp/'z-list.txt']
+        addon.cut(self.tmp/'z.tar.gz', *made, cut['original'], cut['reason'])
+        with tarfile.open(made[0]) as tar:
+            self.assertEqual(tar.getnames(), ['z-1/FILES-REMOVED.txt', 'z-1/a.c', 'z-1/configure'])
+            self.assertEqual({(m.mtime, m.uid, m.uname) for m in tar}, {(0, 0, '')})
+        self.assertEqual(addon.taken_out(*made), 2)
+        self.assertIn('    contrib/other/x.pas\n    doc/y\n', made[1].read_text())
+        # The release gets the shortened one, against its pin, and never the whole one.
+        self.addons['gpu']['cut'] = {made[0].name: cut}
+        for path in made:
+            data = path.read_bytes()
+            self.p[0]['sources'][path.name] = {'title': 'z', 'carried': {'from': 'test', 'size': len(data), 'sha256': fx.sha(data)}}
+        names = [p.name for p in (self.fetched()/'sources/gpu').iterdir()]
+        self.assertEqual(sorted(names), sorted([*self.sources, *(p.name for p in made)]))
+        self.p[0]['sources']['z-list.txt']['carried']['sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'Differs from its pin'):
+            self.fetched('again')
+
     def test_the_committed_pins(self):
         addons, (p, texts) = addon.read(), inv.policy()
         self.assertEqual(list(addons), ['gpu'])
@@ -571,7 +594,7 @@ class Addon(Temp):
         # The library that the reviews read (course-and-lab-shared, docs/licensing/decisions.md).
         self.assertEqual(spec['files']['gpu/libsimulated-gpu.so']['sha256'],
                          '29553c95142142440a4ab4e861be008438e49c09ecb6d7d8827a20958fce9c1e')
-        for name in spec['sources']:
+        for name in addon.names(spec):
             self.assertIn('carried', p['sources'][name])
         self.assertTrue((addon.READMES/spec['readme']).is_file())
         rows = {c['name']: c for c in inv.components(p, texts, sorted({*real_names(), *sources.IN_TREE.values(), 'index.html'}))[0]}
