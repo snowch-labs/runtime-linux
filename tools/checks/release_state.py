@@ -33,6 +33,11 @@ REPOSITORY = re.compile('[A-Za-z0-9-]+/[A-Za-z0-9._-]+')
 SITE_ADDRESS = re.compile(r'https://[a-z0-9.-]+/(?:[A-Za-z0-9._-]+/)*')
 
 
+ADDON = re.compile(r'[a-z][a-z0-9-]{0,31}')
+# Folders of the version folder that hold Linux itself or its notices.
+NOT_ADDONS = ('base', 'c-dev', 'packs', 'licences', 'notices', 'common-licenses')
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -151,6 +156,23 @@ def reasons(raw, serve, held):
     return data['reasons']
 
 
+def off(raw, serve):
+    """Add-ons of files that the next deploy leaves out: {version: [set, ...]}.
+
+    Their files are in a folder of the version folder with the set's name. Their notices, their
+    source on the release, Linux and the other sets stay.
+    """
+    data = parse(raw, 'off.json')
+    require(isinstance(data, dict) and set(data) == {'off'} and isinstance(data['off'], dict), 'Expected {"off": {...}}')
+    for v, names in data['off'].items():
+        version(v)
+        require(v in serve, f'{v} is not hosted, so it has no add-on to switch off')
+        require(isinstance(names, list) and names and len(names) == len(set(map(str, names)))
+                and all(isinstance(n, str) and ADDON.fullmatch(n) and n not in NOT_ADDONS for n in names),
+                f'Unexpected add-ons for {v}')
+    return data['off']
+
+
 def consumers(raw):
     """The known courses and demos that pin a version: [{name, repository, site}].
 
@@ -180,6 +202,7 @@ def check(root=ROOT):
     held = suspended((release/'suspended.json').read_bytes())
     rights((release/'rights.json').read_bytes(), serve, held)
     reasons((release/'reasons.json').read_bytes(), serve, held)
+    off((release/'off.json').read_bytes(), serve)
     consumers((release/'consumers.json').read_bytes())
     return m, serve, held
 

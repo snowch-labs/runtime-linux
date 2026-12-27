@@ -113,6 +113,7 @@ class Root:
         (release/'suspended.json').write_text(json.dumps({'suspended': list(suspended)}))
         (release/'rights.json').write_text(json.dumps({'withdrawn': withdrawn or {}}))
         (release/'reasons.json').write_text(json.dumps({'reasons': {}}))
+        (release/'off.json').write_text(json.dumps({'off': {}}))
         (release/'consumers.json').write_text(json.dumps({'consumers': CONSUMERS}))
 
 
@@ -450,6 +451,25 @@ class Built(Temp):
                   pipeline.SITE)
         self.assertEqual(json.loads((root/'status.json').read_text()), p['status'])
         self.assertIn('v0.2.0-rc.1/index.html', (root/'index.html').read_text())
+
+    def test_an_add_on_that_is_off_is_left_out_and_its_notices_stay(self):
+        data = common.read_json(self.build/'release'/'inventory.json')
+        prefix = common.pages_prefix(pipeline.SITE, fx.VERSION)
+        rows = {r['path'][len(prefix):]: r for r in data['files'] if 'path' in r}
+        # The disk's folder stands for an add-on's here.
+        tar = self.build/'release'/archive.name(pipeline.SITE, fx.VERSION)
+        hosting.extract_pages(tar, data, self.tmp/'off', ('c-dev',))
+        folder = self.tmp/'off'/prefix
+        self.assertFalse((folder/'c-dev').exists())
+        self.assertTrue((folder/'c-dev.json').is_file() and (folder/'prepared.gz').is_file())
+        p = dict(served=[fx.VERSION], removed=[], status={'runtime': 'runtime-linux', 'versions': {
+            fx.VERSION: {'state': 'hosted', 'off': ['c-dev']}}})
+        want = hosting.expectations(p, {fx.VERSION: data})
+        base = common.base(pipeline.SITE, fx.VERSION)
+        self.assertIsNone(want[base + 'c-dev/0.bin'])
+        self.assertEqual(want[base + 'prepared.gz'], (rows['prepared.gz']['size'], rows['prepared.gz']['sha256']))
+        notice = {'path': prefix + 'c-dev/NOTICE', 'kind': 'notice'}
+        self.assertFalse(hosting.left_out(notice, fx.VERSION, ('c-dev',)))
 
     def test_extract_pages_checks_every_row(self):
         data = common.read_json(self.build/'release'/'inventory.json')
@@ -844,6 +864,12 @@ class Definite(unittest.TestCase):
 
 class Decide(unittest.TestCase):
     V1, V2, V3 = 'v0.2.0-rc.1', 'v0.2.0-rc.2', 'v0.2.0'
+
+    def test_the_status_names_the_add_ons_that_are_off(self):
+        rows = hosting.decide([self.V1, self.V2], [], {}, {self.V1: '1' * 64, self.V2: '2' * 64},
+                              off={self.V2: ['gpu']})[1]['versions']
+        self.assertEqual(rows[self.V2], {'state': 'hosted', 'inventory_sha256': '2' * 64, 'off': ['gpu']})
+        self.assertNotIn('off', rows[self.V1])
 
     def test_states(self):
         versions = {self.V1: '1' * 64, self.V2: '2' * 64, self.V3: '3' * 64}

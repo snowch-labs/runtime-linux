@@ -194,6 +194,9 @@ def main(folder, work):
         'blocks': count,
         'sets': {name: {'title': TITLES[name], 'blocks': ranges(b)} for name, b in sets.items()},
     }
+    # Sets of files beside the runtime do not come from the disk. Keep those of the present list.
+    present = json.loads((Path(__file__).resolve().parents[2]/'release'/'sets.json').read_text())['sets']
+    data['sets'].update({name: spec for name, spec in present.items() if 'files' in spec})
     sys.stdout.write(json.dumps(data, indent=1) + '\n')
     for name, b in sets.items():
         print(name, len(b), sum(min(CHUNK, size - i * CHUNK) for i in b), file=sys.stderr)

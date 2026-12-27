@@ -232,7 +232,7 @@ async function main([site, version]) {
     state.online = false;
     await page.reload();
     report.saved = await page.evaluate(talk, [['hello', {}], ['start', {}], gcc, ...typed]);
-    assert.deepEqual(report.saved.hello.result.features, ['console', 'interrupt', 'network']);
+    assert.deepEqual(report.saved.hello.result.features, ['console', 'interrupt', 'network', 'add']);
     for (const [key, want] of Object.entries({open: ['wait', 0, 'N: '], type: ['wait', 0, 'got 5\nN: ']})) {
       ok(report.saved[key]);
       const {state: at, status, out} = report.saved[key].result;

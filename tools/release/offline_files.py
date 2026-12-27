@@ -130,8 +130,18 @@ def read_sets(path=SETS):
     require(names[:1] == ['core'] and 'other' in names and all(SET_NAME.fullmatch(n) for n in names),
             'sets.json must start with core and have other')
     for n, spec in p['sets'].items():
-        require(isinstance(spec, dict) and set(spec) == {'title', 'blocks'} and isinstance(spec['title'], str)
-                and spec['title'], 'Unexpected set ' + n)
+        files = isinstance(spec, dict) and 'files' in spec
+        require(isinstance(spec, dict) and set(spec) == ({'title', 'to', 'files', 'notices'} if files else {'title', 'blocks'})
+                and isinstance(spec['title'], str) and spec['title'], 'Unexpected set ' + n)
+        if files:
+            # Files beside the runtime, for a folder in Linux. They stand in a folder with the set's name, so
+            # that release/off.json can switch the set off in a deploy.
+            require(n not in ('core', 'other') and spec['to'] == '/opt/' + n, 'Unexpected folder of set ' + n)
+            for key in ('files', 'notices'):
+                rows_ = spec[key]
+                require(isinstance(rows_, list) and rows_ and all(isinstance(f, str) for f in rows_)
+                        and len(set(rows_)) == len(rows_), f'Unexpected {key} of set {n}')
+            require(all(f.startswith(n + '/') and f.count('/') == 1 for f in spec['files']), f'Files of set {n} must be in {n}/')
     return p
 
 
@@ -156,7 +166,7 @@ def sets(folder, policy):
             'The disk differs from the one release/sets.json was made from')
     parts = json.loads(profile.read_bytes())[policy['disk']]['parts']
     require(len(parts) == policy['blocks'], 'sets.json has the wrong block count')
-    blocks = {n: expand(spec['blocks']) for n, spec in policy['sets'].items()}
+    blocks = {n: expand(spec['blocks']) for n, spec in policy['sets'].items() if 'blocks' in spec}
     every = set(range(len(parts)))
     require(all(b <= every for b in blocks.values()), 'sets.json names a block the disk lacks')
     require(set().union(*blocks.values()) == every, 'A block is in no set')
@@ -167,6 +177,10 @@ def sets(folder, policy):
     out = {}
     for n, spec in policy['sets'].items():
         out[n] = {'title': spec['title']}
+        if 'files' in spec:
+            require(all((folder/f).is_file() for f in spec['files'] + spec['notices']), 'A file of set ' + n + ' is missing')
+            out[n].update(files=list(spec['files']), notices=list(spec['notices']), to=spec['to'])
+            continue
         if n == 'core':
             continue
         files = [f"{policy['disk']}/{i}.bin" for i in sorted(blocks[n])]

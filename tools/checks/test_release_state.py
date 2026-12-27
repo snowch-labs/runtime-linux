@@ -9,7 +9,7 @@ import release_state as state
 
 def write(root, manifest=b'null\n', hosted=b'{"hosted": []}\n', suspended=b'{"suspended": []}\n',
           rights=b'{"withdrawn": {}}\n', reasons=b'{"reasons": {}}\n',
-          consumers=b'{"consumers": []}\n'):
+          consumers=b'{"consumers": []}\n', off=b'{"off": {}}\n'):
     release = root/'release'
     release.mkdir()
     (release/'manifest.json').write_bytes(manifest)
@@ -18,7 +18,19 @@ def write(root, manifest=b'null\n', hosted=b'{"hosted": []}\n', suspended=b'{"su
     (release/'rights.json').write_bytes(rights)
     (release/'reasons.json').write_bytes(reasons)
     (release/'consumers.json').write_bytes(consumers)
+    (release/'off.json').write_bytes(off)
     return release
+
+
+class Off(unittest.TestCase):
+    def test_add_ons_of_hosted_versions_only(self):
+        v = 'v0.2.0-rc.4'
+        self.assertEqual(state.off(json.dumps({'off': {v: ['gpu']}}).encode(), [v]), {v: ['gpu']})
+        for names in ([], ['gpu', 'gpu'], ['../x'], ['base'], ['licences'], ['c-dev'], 'gpu', [1]):
+            with self.assertRaises(ValueError, msg=str(names)):
+                state.off(json.dumps({'off': {v: names}}).encode(), [v])
+        with self.assertRaisesRegex(ValueError, 'not hosted'):
+            state.off(json.dumps({'off': {v: ['gpu']}}).encode(), [])
 
 
 class Versions(unittest.TestCase):

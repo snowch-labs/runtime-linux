@@ -68,6 +68,14 @@ export function readManifest(bytes, version) {
         typeof m.sets[n]?.title === 'string' && (n === 'core' || (Array.isArray(m.sets[n].files) &&
         m.sets[n].files.every((p) => seen.has(p))))))
       throw Error('Unexpected offline manifest sets');
+    // A set of files beside the runtime, for a folder in Linux, with the notices that go there too.
+    for (const {to, notices, files} of Object.values(m.sets)) {
+      const names = [...(files ?? []), ...(notices ?? [])].map((p) => p.split('/').at(-1));
+      if (to === undefined ? notices !== undefined : !/^\/opt\/[a-z][a-z0-9-]{0,31}$/.test(to) || !files?.length ||
+          !Array.isArray(notices) || !notices.length || !notices.every((p) => seen.has(p)) ||
+          !names.every((n) => /^[\w.+-]+$/.test(n)) || new Set(names).size !== names.length)
+        throw Error('Unexpected offline manifest sets');
+    }
   }
   return m;
 }
@@ -367,8 +375,9 @@ export const totals = (manifest) => ({files: manifest.files.length,
 // command only when its name is here:
 // - console: type into a running program (open, type, more, end, close, check);
 // - interrupt: Ctrl+C (interrupt, and run with interrupt: true);
-// - network: the event {event: 'network', state, path} while files do not come.
-export const FEATURES = Object.freeze(['console', 'interrupt', 'network']);
+// - network: the event {event: 'network', state, path} while files do not come;
+// - add: put an add-on of files beside the runtime into Linux (add).
+export const FEATURES = Object.freeze(['console', 'interrupt', 'network', 'add']);
 
 // Plain words for a runtime that stopped by itself after it started.
 // missing: the files the worker could not get, because the network failed.
@@ -508,6 +517,46 @@ export function commands(env) {
     const report = await explain(error);
     reject(new Refused(report.code, report.error, report.detail));
     env.emit?.({event: 'crash', ...report});
+  }
+  const isOff = (title) => new Refused('set-off', 'The add-on "' + title + '" is switched off at the moment. ' +
+    'Linux and everything else still work.');
+  // One file of the manifest, checked: from the cache, or else from the network.
+  async function readFile(manifest, path, cache) {
+    const entry = manifest.files.find((f) => f.path === path), url = new URL(path, base).href;
+    const hit = await (await cache?.match(url))?.arrayBuffer();
+    if (hit && await matches(entry, hit)) return new Uint8Array(hit);
+    const {buffer} = await download(url, {fetcher: env.fetcher});
+    if (!await matches(entry, buffer)) throw Error('Checksum mismatch ' + path);
+    return new Uint8Array(buffer);
+  }
+  // Put a set of files beside the runtime into its folder in Linux.
+  async function install(name, current) {
+    const {manifest: own, cache} = await state();
+    const manifest = own ?? await liveManifest();
+    if (!manifest) throw new Refused('network', 'The network did not answer. Check your connection, then try again.');
+    const set = addons(manifest).find(([n]) => n === name)?.[1];
+    if (!set?.to) throw new Refused('bad-request', 'This version has no such add-on to put into Linux.');
+    // A saved copy without a network goes on: its files are the learner's.
+    const {entry} = await readStatus(base, version, env.fetcher, STATUS_MS);
+    if (entry?.off?.includes(name)) throw isOff(set.title);
+    const paths = [...set.notices, ...set.files];
+    let all;
+    try {
+      all = await Promise.all(paths.map((path) => readFile(manifest, path, cache)));
+    } catch (error) {
+      throw new Refused('offline-missing', 'This needs the add-on "' + set.title + '", and its files did not arrive. ' +
+        'Connect to the internet, or save that add-on for offline use while you are online. Then try again.',
+        {set: name, cause: String(error?.message || error)});
+    }
+    if (running !== current) throw new Refused('not-started', 'Linux stopped. Start it again.');
+    for (const [i, data] of all.entries()) await current.vm.create_file('addon-' + name + '-' + i, data);
+    // The limit on the size of a file is for learners' programs. This script lifts it for itself.
+    const script = 'ulimit -f unlimited && mkdir -p ' + set.to + ' && cd /mnt/host' + paths.map((path, i) =>
+      ' && cp addon-' + name + '-' + i + ' ' + set.to + '/' + path.split('/').at(-1)).join('') +
+      ' && chmod 755 ' + set.to + '/* && rm -f addon-' + name + '-*';
+    const {status, err} = await inTurn(script, '', {}, current);
+    if (status !== 0) throw Error('The add-on did not get into Linux: ' + err);
+    return {set: name, folder: set.to, files: paths.length, bytes: all.reduce((n, b) => n + b.length, 0)};
   }
   // This version's manifest from the network, or null.
   async function liveManifest() {
@@ -687,7 +736,12 @@ export function commands(env) {
       // may have chosen more, or removed the saved copy.
       const before = await state();
       allow(before);
-      const sets = asked ? merge(before.chosen, names, manifest) : before.chosen;
+      let sets = asked ? merge(before.chosen, names, manifest) : before.chosen;
+      // A set that the site has switched off has no files there. Saving everything leaves it out.
+      const off = addons(manifest).filter(([n]) => status.entry.off?.includes(n));
+      const named = off.find(([n]) => names?.includes(n));
+      if (named) throw isOff(named[1].title);
+      if (off.length) sets = (sets === 'all' ? addons(manifest).map(([n]) => n) : sets).filter((n) => !off.some(([o]) => o === n));
       const cache = await open();
       if (asked) await cache.put(consentKey(base), new Response(JSON.stringify({sets}),
         {headers: {'content-type': 'application/json'}}));
@@ -742,6 +796,18 @@ export function commands(env) {
     // interrupt: true lets Ctrl+C reach a program that handles it.
     run: ({script, input = '', interrupt = false}) =>
       inTurn(String(script), String(input), {signals: interrupt === true, reach: true}),
+    // Put an add-on of files beside the runtime into Linux: {set}. Once for each start of Linux: a second
+    // call gets the first one's reply. hello().features has `add`.
+    add({set} = {}) {
+      if (!running) return Promise.reject(new Refused('not-started', 'Start the runtime first.'));
+      const current = running, added = current.added ??= new Map();
+      if (!added.has(set)) {
+        const job = under(() => install(set, current));
+        added.set(set, job);
+        job.catch(() => added.delete(set));
+      }
+      return added.get(set);
+    },
     // Ctrl+C. Linux and its files stay. It goes to the script or the check
     // that is running, which then ends its own command, or else to the
     // program that is open on the terminal. A script that does not end is

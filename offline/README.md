@@ -167,6 +167,27 @@ does not hold with a 504, which the loader does without, and does not
 report it missing. So a learner who saved only core can still boot
 offline when the fast restore fails.
 
+### A set of files beside the runtime
+
+A set can hold files of the version folder instead of blocks of the disk. In
+`release/sets.json` it has `title`, `files`, `notices` and `to`:
+
+- `files` are in a folder with the set's name, such as `gpu/`;
+- `notices` are the texts that go into Linux with them. They are notice rows,
+  so core holds them and a save stores them first;
+- `to` is the folder in Linux, `/opt/` and the set's name.
+
+The disk and the snapshot do not hold these files, so another version of them
+needs no new disk. The frame's `add` command puts them into Linux. No version has such a set yet.
+
+`release/off.json` switches a set of files off for a hosted version, as
+`{"off": {"v0.2.0-rc.4": ["gpu"]}}`. The next deploy then leaves out the files in
+`gpu/`, and the row of the version in `status.json` says `off: ["gpu"]`. Notices, source, Linux
+and the other sets stay. `add` and `save` answer with the code `set-off`. A copy
+that a learner saved before goes on without a network. An urgent takedown keeps a set off that was off.
+
+`offline/addon-check.cjs` tries such a set in a browser before any release carries one.
+
 ## The save
 
 - It starts only on the learner's request: the frame's button, or a
@@ -315,6 +336,7 @@ general message for a code it does not know.
 | `keep` | `{on: true or false}`: keep as you go, for every version of this runtime, on the learner's request. The setting stays when files are removed. |
 | `start` | `restored`, `saved`, `kept`, `keeping` (`on`, `off` when the learner turned it off, or `blocked` when the browser keeps nothing on this visit), what `status.json` said, and `fallback` when a restore failed and Linux booted normally. A second `start` during a start gets the same reply. A page that gives up a start must send `stop` at once: a later `stop` also ends a start that came after it |
 | `run` | `{script, input}` run in the guest: `status`, `out`, `err`. With `interrupt: true`, `interrupt` reaches a program that handles Ctrl+C; this costs about 0.1 s |
+| `add` | `{set}`: put a set of files beside the runtime into Linux, checked, once for each start of Linux. The reply has the `folder`, the number of `files` and their `bytes`. Codes: `bad-request` for a set that this version does not have, `set-off`, and `offline-missing` when a file did not come. A page calls it only when `features` has `add` |
 | `interrupt` | Ctrl+C. Linux and its files stay. It goes to the script of a `run`, or to a `check`, that is under way: the reply is `{interrupted, ended}`, and the `run` itself ends with `interrupted: true` and its status, 130 for a program that Ctrl+C ended. A script that has not ended after 2 seconds, or one run without `interrupt: true`, is killed: status 137. The reply always comes within about 8 seconds. `ended: false` then means that Linux cannot end the script, as when it is short of memory: offer `stop`, and `start` again. `{force: false}` kills nothing. With nothing of that kind under way, it goes to the program that `open` started, and the reply also has `answer`, as `more` gives it. A program that handles Ctrl+C goes on: `close` stops it |
 | `open` | `{directory, program, seconds}`: start a built program on a terminal of its own, to type into. One at a time. The reply, here and for `type`, `more`, `end` and `close`, is `{state, status, ms, out}`: `state` is `wait` (for a line), `run` (still running: call `more`), `exit`, `time` (it ran for `seconds`), `output` (it wrote 48 kB), `stop` or `gone`. `ms` is the time it ran. Waiting for the learner does not count. A program with a child or a thread that runs on is not waiting: it is `run`, also when it asks for a line, and its time counts. So a program that prints from a second thread while it asks for input uses up its limit slowly: with a limit of 30 s, in about three minutes. A program that waits in `poll()`, or whose child or second thread reads the line, also counts as `run` |
 | `type` | `{line}`: type one line and Enter |
