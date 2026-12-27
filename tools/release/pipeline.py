@@ -17,8 +17,10 @@ Commands, each run by one job of release.yml:
   artifact RUN ID DEST  download that artifact with the job's token, unpack it and check it
   snapshot DIR  check an unpacked capture artifact against the manifest pin, and
            that this commit holds the capture files the report names
-  record   after the build: record what was built, for the publish job
-  stage    before anything changes: check the built files, name the attest subjects
+  record OUT DIR  after the build: record what was built, for the publish job. DIR is the unpacked
+           capture artifact: its programs must be those that the supplement source pins
+  stage    before anything changes: check the built files, compare the source files that are kept from
+           the version before (rule 7), name the attest subjects
   publish  publish every file as a prerelease and verify anonymous downloads, or verify again
 """
 from datetime import datetime
@@ -28,6 +30,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -54,6 +57,8 @@ CHECKS = '.github/workflows/checks.yml'
 CAPTURE = '.github/workflows/capture.yml'
 ARTIFACT = 'snapshot'
 ARTIFACT_FILES = ('capture.json', 'prepared.gz')
+# The programs of the supplement that only the snapshot holds, as outputs.sha256 and capture.json name them.
+PROGRAMS = ('session', 'src/tcc', 'src/libtcc1.a')
 # The exact certificate identity a consumer pins (contract section 1).
 SIGNER = f'https://github.com/{REPO}/{WORKFLOW}@refs/heads/main'
 BOT = 'github-actions[bot]'
@@ -417,11 +422,38 @@ def examine(out, m, sha, addons=None):
     return {n: [p.stat().st_size, common.sha256_file(p)] for n, p in files.items()}
 
 
-def record(env, out, root=ROOT):
+def programs(report, tar):
+    """The programs that the capture put into the snapshot are those that the supplement source pins.
+
+    So a supplement source with the same bytes as an earlier version's stands for the same programs."""
+    with tarfile.open(tar) as source:
+        pins = common.read_sums(source.extractfile('supplement/scripts/outputs.sha256').read().decode())
+    inside = report['digest']['supplement']
+    require(set(inside) == set(PROGRAMS) and all(pins.get(n) == inside[n] for n in PROGRAMS),
+            'The programs in the snapshot are not those of the supplement source')
+
+
+def kept(read, out, m):
+    """Rule 7, against the version published before this one. Return the names of the source files kept."""
+    import hosting
+    earlier = [v for v in hosting.published(read) if hosting.order(v) < hosting.order(m['version'])]
+    if not earlier:
+        return []
+    v = max(earlier, key=hosting.order)
+    with tempfile.TemporaryDirectory() as tmp:
+        before, _ = hosting.fetched_inventory(read, v, tmp)
+    # record() compared the programs inside the snapshot, in the build job.
+    names = inv.carried(common.read_json(Path(out)/'release'/'inventory.json'), before, SITE, programs=True)
+    print('Source files kept from', v + ':', ', '.join(names) or 'none')
+    return names
+
+
+def record(env, out, folder, root=ROOT):
     """After the build: what was made, for the publish job to compare with."""
     m = manifest(root)
     require(m is not None, 'Nothing to release')
     built = examine(out, m, env['GITHUB_SHA'])
+    programs(json.loads((Path(folder)/'capture.json').read_bytes()), Path(out)/'sources'/'supplement-source.tar')
     emit(env, dict(candidate=json.dumps(built, sort_keys=True, separators=(',', ':'))))
     print('Built', json.dumps(built, sort_keys=True))
     return built
@@ -482,7 +514,9 @@ def stage(env, read, out, named, root=ROOT):
         print(tag, 'is published already. Nothing is attested. The publish step checks that release.')
     else:
         require(env.get('ACTION') == 'build', 'Unexpected action')
-        lines = subjects(prepare(env, read, out, root)[4])
+        ready = prepare(env, read, out, root)
+        kept(read, out, ready[1])
+        lines = subjects(ready[4])
     with open(named, 'x') as f:
         f.write(lines)
     emit(env, dict(attest='true' if lines else 'false'))
@@ -707,8 +741,8 @@ if __name__ == '__main__':
     elif command[:1] == ['snapshot'] and len(command) == 2:
         m = manifest()
         print(json.dumps(snapshot(command[1], m['expect']['snapshot'], root=ROOT)))
-    elif command[:1] == ['record'] and len(command) == 2:
-        record(env, command[1])
+    elif command[:1] == ['record'] and len(command) == 3:
+        record(env, command[1], command[2])
     elif command[:1] == ['stage'] and len(command) == 2:
         stage(env, lambda p: api(p), command[1], env['SUBJECTS'])
     elif command[:1] == ['publish'] and len(command) == 2:

@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -756,6 +757,40 @@ class Publish(Temp):
         row = next(a for a in assets if a['name'] == 'supplement-source.tar')
         row.update(data=b'other'.hex(), size=5, digest='sha256:' + fx.sha(b'other'))
         self.assertEqual(self.stops(ValueError, 'verify'), [])
+
+    def test_source_kept_from_the_version_before_is_compared(self):
+        current = common.read_json(self.build/'release'/'inventory.json')
+        older = json.loads(json.dumps(current).replace(fx.VERSION, 'v0.2.0-rc.0'))
+        found = {'v0.2.0-rc.0': {}, 'v0.1.0': {}, 'v0.3.0': {}}
+        asked = []
+
+        def fetched(read, v, tmp):
+            asked.append(v)
+            return older, {}
+        with mock.patch.object(hosting, 'published', lambda read: found), mock.patch.object(hosting, 'fetched_inventory', fetched):
+            self.assertIn('supplement-source.tar', pipeline.kept(None, self.build, good_manifest()))
+            self.assertEqual(asked, ['v0.2.0-rc.0'], 'the newest one before this version')
+            named = self.tmp/'named'
+            e = env(GITHUB_SHA=self.commit, GITHUB_OUTPUT=str(self.out), ACTION='build', CANDIDATE=json.dumps(self.built))
+            # Another kernel then, with the same base source now.
+            next(r for r in older['files'] if r.get('path', '').endswith('/linux.bin'))['sha256'] = '1' * 64
+            with self.assertRaisesRegex(ValueError, 'Rule 7'):
+                pipeline.stage(e, self.hub.api, self.build, named, self.root)
+            self.assertFalse(named.exists(), 'nothing is named for the attest step')
+            found.clear()
+            self.assertEqual(pipeline.kept(None, self.build, good_manifest()), [])
+
+    def test_the_programs_in_the_snapshot_are_those_of_the_supplement_source(self):
+        pins = {'session': '1' * 64, 'src/tcc': '2' * 64, 'src/libtcc1.a': '3' * 64}
+        text = ''.join(f'{pin}  {n}\n' for n, pin in {**pins, 'src/include/float.h': '4' * 64}.items()).encode()
+        with tarfile.open(self.tmp/'s.tar', 'w') as tar:
+            item = tarfile.TarInfo('supplement/scripts/outputs.sha256')
+            item.size = len(text)
+            tar.addfile(item, io.BytesIO(text))
+        pipeline.programs({'digest': {'supplement': pins}}, self.tmp/'s.tar')
+        for other in ({**pins, 'src/tcc': '5' * 64}, {'session': '1' * 64}, {}):
+            with self.assertRaisesRegex(ValueError, 'not those of the supplement source'):
+                pipeline.programs({'digest': {'supplement': other}}, self.tmp/'s.tar')
 
     def test_the_weekly_check(self):
         self.job()

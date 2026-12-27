@@ -296,6 +296,20 @@ class Inventory(Temp):
         with self.assertRaisesRegex(ValueError, 'Rule 7'):
             inv.carried(later, earlier, fx.SITE)
 
+    def test_rule_7_for_programs_that_only_the_snapshot_holds(self):
+        tree, src = self.built()
+        earlier, _ = inv.build(tree, src, fx.VERSION, fx.COMMIT, fx.SITE, self.policy())
+        (tree/'prepared.gz').write_bytes(b'another capture')
+        later, _ = inv.build(tree, src, 'v0.2.0-rc.2', '2' * 40, fx.SITE, self.policy())
+        with self.assertRaisesRegex(ValueError, 'programs of supplement inside the snapshot were not compared'):
+            inv.carried(later, earlier, fx.SITE)
+        self.assertIn('supplement-source.tar', inv.carried(later, earlier, fx.SITE, programs=True))
+        # That says nothing about the guest's own files.
+        (tree/'base/1.bin').write_bytes(b'changed')
+        later, _ = inv.build(tree, src, 'v0.2.0-rc.2', '2' * 40, fx.SITE, self.policy())
+        with self.assertRaisesRegex(ValueError, 'linux-base-source.tar is carried forward but base/1.bin'):
+            inv.carried(later, earlier, fx.SITE, programs=True)
+
 
 class Visible(html.parser.HTMLParser):
     """Text and links outside script, style, template and hidden elements, as shared's pipeline.py reads them."""

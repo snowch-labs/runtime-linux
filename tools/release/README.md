@@ -136,6 +136,12 @@ added, or the library built again.
   `tools/capture/carry.cjs`, the step the capture workflow ran on its own
   upload. It refuses a runtime tree or a sealed tree that differs from
   the capture report.
+- `stage` compares the release with the newest version before it (contract
+  rule 7). A source file that keeps its bytes must still belong to the same
+  binaries. For TinyCC, its library and the session helper, which only the
+  snapshot holds, the programs count and not the snapshot: `record` checks in
+  the build job that the capture holds the programs that the supplement source
+  pins.
 - `hosting.py` builds and checks the Pages site: `plan`, `build`,
   `check`, `consumers` and the hosting check's `sources`.
   `consumers VERSION` says whether a version may be retired: it reads
