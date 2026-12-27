@@ -184,6 +184,14 @@ again. When two such issues are open, the check goes on with the oldest,
 and a check that passes closes both. A suspension that is not recorded has
 an issue of its own, "Record a suspension".
 
+So has a difference between `release/off.json` and what the live site leaves
+out: "An add-on is not switched as off.json says". It can come about when a
+set is switched off and on again, or on and off, while the site still shows
+the first state. Then no deploy follows. Run the Release run of the newest
+commit on `main` again, and Pages deploys what `main` says. This check takes
+nothing down. An urgent switch-off that must not wait for the weekly check
+needs a look at `status.json` after its deploy.
+
 ## The reviewed capture
 
 For v0.2.0-rc.4 the licensing review passed run 52115486926 of the

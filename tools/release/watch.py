@@ -14,7 +14,8 @@ only opens or updates the issue: the owner follows the incident procedure.
 It never deletes a release file.
 
 A second issue asks for the pull request that records a suspension. It is open
-while the site shows one that is not recorded.
+while the site shows one that is not recorded. A third is open while the site
+and release/off.json do not switch off the same add-ons. It takes nothing down.
 
 Commands:
   gate     decide whether this run checks: on dispatch, while the issue is open, or when no check
@@ -34,6 +35,7 @@ import pipeline
 
 TITLE = 'Hosting check failed'
 RECORD = 'Record a suspension'
+SWITCH = 'An add-on is not switched as off.json says'
 # Wednesday 10:00 UTC. weekly.yml is due at minute 23 of every hour. GitHub starts
 # scheduled runs late, or leaves one out, so the time of a run decides nothing by itself.
 WEEKDAY, HOUR = 2, 10
@@ -119,6 +121,13 @@ def unrecorded(verdict):
     return [v for v, r in verdict.items() if r['unrecorded']]
 
 
+def switched(verdict):
+    """Where the site and off.json do not switch off the same add-ons. None when the site did not say."""
+    if any(r.get('switched') is None for r in verdict.values()):
+        return None
+    return [f'{v}, {line}' for v, r in verdict.items() for line in r['switched']]
+
+
 def failing_since(verdict, issue, at):
     """Hosted versions that fail now, and since when: {version: time}.
 
@@ -155,9 +164,8 @@ def decide(verdict, issue, at):
     return ('comment' if issue else 'open'), suspend
 
 
-def decide_record(verdict, issues):
-    """What to do with the issue that asks for the record: none, open or close."""
-    left = unrecorded(verdict)
+def decide_other(left, issues):
+    """What to do with the issue for what is left to do, None when unknown: none, open or close."""
     if left is None or bool(left) == bool(issues):
         return 'none'
     return 'open' if left else 'close'
@@ -189,6 +197,14 @@ def record_text(verdict, run_url):
     return ('\n'.join(f'- {v}' for v in unrecorded(verdict)) + f'\n\nThe site shows this as suspended, and '
             f'release/suspended.json does not ({run_url}). Record it there by pull request. Until then every deploy '
             'leaves it out.\n\nThe first check after that closes this issue. The check runs weekly, and you can start it by hand.')
+
+
+def switch_text(verdict, run_url):
+    return ('\n'.join('- ' + line for line in switched(verdict)) + f'\n\nThe site and release/off.json on main differ '
+            f'({run_url}). No deploy came for the last change of that file. Run the Release workflow run of the newest '
+            'commit on main again. Pages then deploys what main says. If a deploy was under way during this check, '
+            'there is nothing to do.\n\nThe first check after that closes this issue. The check runs weekly, and you '
+            'can start it by hand.')
 
 
 def close(write, issues, words):
@@ -234,12 +250,15 @@ def report(verdict, env, read=None, write=None):
         close(write, issues, f'The hosting check in {run_url} passed. Closed. The weekly schedule resumes.')
     if failed:
         raise failed
-    issues = open_issues(read, RECORD)
-    record = decide_record(verdict, issues)
-    if record == 'open':
-        write('issues', 'POST', dict(title=RECORD, body=record_text(verdict, run_url)))
-    elif record == 'close':
-        close(write, issues, f'The hosting check in {run_url} found every suspension recorded. Closed.')
+    for title, left, words, done in (
+            (RECORD, unrecorded(verdict), record_text, 'every suspension recorded'),
+            (SWITCH, switched(verdict), switch_text, 'the add-ons switched as release/off.json says')):
+        issues = open_issues(read, title)
+        other = decide_other(left, issues)
+        if other == 'open':
+            write('issues', 'POST', dict(title=title, body=words(verdict, run_url)))
+        elif other == 'close':
+            close(write, issues, f'The hosting check in {run_url} found {done}. Closed.')
     print('Issue action', action, '. Suspend', suspend or 'nothing')
     return action, suspend
 

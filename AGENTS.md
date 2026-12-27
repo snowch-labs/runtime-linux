@@ -231,8 +231,9 @@ the contract's table, and every action is pinned by commit.
   4 to 8 hours while its issue is open. A definite failure of a hosted
   version, or 24 hours of transient failures, starts a removal-only
   deploy. A second issue stays open until every suspension on the site is
-  recorded.
-  `watch.py` opens, updates and closes both.
+  recorded, and a third while the site and `off.json` do not switch off the
+  same add-ons.
+  `watch.py` opens, updates and closes them.
 
 Record a removal-only suspension in `suspended.json` by pull request.
 Only that pull request, or one that clears it, changes what a normal
