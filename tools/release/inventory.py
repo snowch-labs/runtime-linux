@@ -295,10 +295,15 @@ def check(inventory, sums=None, tree=None, sources=None, s=None):
     return text
 
 
-def carried(current, earlier, s=None):
+def carried(current, earlier, s=None, programs=False):
     """Rule 7: a source file kept from an earlier version must have the same size and SHA-256 there,
     and every binary of the components that name it must be byte for byte the earlier version's.
     The snapshot names the source of every component it holds. It is not counted here.
+
+    Some components run only inside the snapshot, such as TinyCC, and list no other file. Every capture
+    gives another snapshot, so for these the programs inside count. programs says that the caller has
+    checked them: pipeline.programs() for the ones of the supplement. The guest's own files, of which
+    the terminal helper takes glibc's start-up code, are compared here with their own components.
 
     A source row is carried forward when its file name and bytes appear in the earlier inventory.
     Return the names carried.
@@ -311,6 +316,7 @@ def carried(current, earlier, s=None):
     old_pages = {r['path'][len(ep):]: (r['size'], r['sha256']) for r in earlier['files'] if 'path' in r}
     new_pages = {r['path'][len(cp):]: (r['size'], r['sha256']) for r in current['files'] if 'path' in r}
     kept = []
+    snapshot = {f for c in current['components'] if c.get('includes') for f in c['files']}
     for row in current['files']:
         if 'url' not in row:
             continue
@@ -322,6 +328,10 @@ def carried(current, earlier, s=None):
         # holds, and those components are checked here themselves.
         for c in current['components']:
             if row['url'] in c['source'] and not c.get('includes'):
+                if set(c['files']) <= snapshot and any(old_pages.get(f[len(cp):]) != new_pages[f[len(cp):]] for f in c['files']):
+                    require(programs, f'Rule 7: {name} is carried forward, and the programs of {c["name"]} inside the '
+                            'snapshot were not compared')
+                    continue
                 for f in c['files']:
                     rel = f[len(cp):]
                     require(old_pages.get(rel) == new_pages[rel],
